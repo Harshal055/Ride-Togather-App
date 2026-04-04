@@ -1,0 +1,15 @@
+node_modules/
+.expo/
+.git/
+android/
+ios/
+dist/
+web-build/
+.easignore
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+.DS_Store

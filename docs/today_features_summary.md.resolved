@@ -1,0 +1,38 @@
+# Features Added Today 🚀
+
+A complete recap of the premium features built and wired into the Rider Group App today, focusing on an incredible group-riding experience specifically tailored for Indian riders!
+
+## 1. Safety & Core Infrastructure 🛡️
+- **Crash & SOS Detection**: Hardware accelerometer triggers. A booming siren plays natively, your phone vibrates continuously, and an alert is broadcasted to the group. Added the "I AM SAFE" cancel logic.
+- **Battery Warnings**: The app actively scans battery thresholds; hits under 20% broadcast visually to the host so they know you might drop off.
+- **Dynamic Hazard Reporting**: Added buttons for riders to report "Police 👮", "Crash 💥", or "Hazards ⚠️" seamlessly, dropping interactive markers on the live map.
+- **Auto Re-Routing**: If the Host strays off the path for >30 seconds, OSRM automatically recalibrates and PUSHES the new Master Route to everyone else's phone.
+
+## 2. Pre-Ride & Lobby Engineering ⏳
+- **Real-Time Weather Timeline**: The lobby scans your destination and pops a blue "Weather Alert" banner. Tapping it opens an interactive modal with a chronologic timeline of temperatures and conditions for your ride window.
+- **Helmet Confirmation Check**: Big orange banner requiring participants to manually confirm they are wearing a helmet. Once confirmed, a green checkmark appears next to their avatar for the host to verify.
+- **Schedule "LATER" Button**: Hosts can click "LATER" to pop a sleek time-picker modal (e.g. "In 30 Mins", "Tomorrow 6am") to schedule the group departure without starting instantly.
+- **One-Tap WhatsApp Invite**: Massive prominent button to securely share the `[Group Code]` right into WhatsApp chats.
+
+## 3. Dynamic Routing & Context 🛣️
+- **The Route Context Card**: An aesthetic bottom-sheet analyzing the ride before you start.
+- **Dynamic Action Tabs**: Toggle between `Fastest`, `Scenic`, and `Ghat-Free`. This natively pings the OSRM backend parsing up to 3 alternative paths, actively recalculating ETAs and distances!
+- **Safety Score & Elevation**:  Generates a pseudo "Safety Score Out of 100" and an aesthetic bar-graph representing the elevation profile.
+- **"Add Stop" Tool**: Host-only floating action button (+) that opens the navigation search screen to cleanly slide Waypoints (like cafes or fuel stations) into the route.
+
+## 4. The Killer Feature: Personalized Join Routes 📍
+- While Waiting in the Lobby, every single participant dynamically gets their own **Personalized Route to the Destination**.
+- **Master Route**: Solid Thick Green Line (`#34A853`) showing the host's exact trace.
+- **Join Routes**: Dashed Orange Lines outlining exactly how each member will get there from their current physical location.
+- **Live ETA Badges**: Clean, floating translucent badges rendering cleanly above their head saying exactly how far out they are (e.g., *Rahul • 18 km • 28 min*).
+
+## 5. UI/UX "Superpowers" 🦸‍♂️
+- **Ghost Rider Mode**: A transparent avatar tracks the "Ideal Pace" on the Master Route. If you fall behind the Ghost, you are falling behind your ETA.
+- **Push-to-Talk Voice Drops**: An interactive `Mic` floating action button lets riders push-and-hold to record audio, upload it to Firebase Storage, and broadcast it live to the group (walkie-talkie style).
+- **Leaderboard Streaks**: Added backend tracking for total distance, top speeds, and a "Top 3 Finisher" streak counter (🔥 3) to your user profile.
+- **Revamped Navigation Bar**: Slick rounded black capsule at the top. If host: displays "Total: X km". If rider: "You have X km left". The destination text is boldly styled with a 🚀 emoji.
+
+## 6. Optimization & Polish ✨
+- **Map Overlaps Fixed**: Moved the speedometer strictly to the top right to avoid crushing the Back Button.
+- **Start Button Overrides**: Made it huge, full-width, and gave it an insane interactive drop shadow. Added logic so if a ride is scheduled, it morphs into "START NOW".
+- **OSRM Backend Tuning**: Reconfigured timeouts, set up a European fallback server, and implemented Polyline-level decoding natively onto the map layer.

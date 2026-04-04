@@ -1,0 +1,152 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isSuperAdmin == true ||
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin' ||
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'superAdmin' ||
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.level == 'super'
+        );
+    }
+
+    // --- Admin Rule (Preserved for Signup) ---
+    match /admins/{userId} {
+      // Users can maintain their own admin profile; super admins can manage all admin docs.
+      allow read: if isOwner(userId) || isSuperAdmin();
+      allow create: if isOwner(userId);
+      allow update, delete: if isOwner(userId) || isSuperAdmin();
+    }
+
+    match /usernames/{username} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow delete: if isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    match /settings/{settingId} {
+       allow read: if isAuthenticated();
+       allow write: if false; // Only allow write from Admin SDK/backend
+    }
+
+    // NOTIFICATIONS (For Admin Console)
+    match /notifications/{notificationId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // GLOBAL ALERTS (Root Collection for SOS/System Alerts)
+    match /alerts/{alertId} {
+      allow read: if isAuthenticated();
+      allow write: if false; // Only allow write from Admin SDK/backend
+    }
+
+    // UPDATED USERS RULE
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isOwner(userId);
+      
+      // ALLOW FRIENDING: Allow users to add themselves to someone else's friend list
+      allow update: if isAuthenticated() && 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends']);
+    }
+
+    match /friend_requests/{requestId} {
+      allow create: if isAuthenticated() && request.resource.data.fromUserId == request.auth.uid;
+      allow read: if isAuthenticated() && (
+        resource.data.fromUserId == request.auth.uid || 
+        resource.data.toUserId == request.auth.uid
+      );
+      allow update, delete: if isAuthenticated() && (
+        resource.data.fromUserId == request.auth.uid || 
+        resource.data.toUserId == request.auth.uid
+      );
+    }
+
+    match /rides/{rideId} {
+      allow create: if isAuthenticated();
+      // Only participants or the host can read or update the ride document
+      allow read, update: if isAuthenticated() && (
+        request.auth.uid == resource.data.hostId || 
+        request.auth.uid in resource.data.participantIds
+      );
+      allow delete: if isAuthenticated() && resource.data.hostId == request.auth.uid;
+
+      match /locations/{docId} {
+        // Only participants can read locations
+        allow read: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+        allow write: if isOwner(docId); 
+      }
+
+      match /alerts/{alertId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+      }
+
+      match /messages/{messageId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+      }
+      
+      match /history/{historyId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+        allow write: if false; 
+      }
+
+      match /hazards/{hazardId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+        allow delete: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+      }
+
+      match /photos/{photoId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+      }
+
+      match /voiceDrops/{dropId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+        allow write: if isAuthenticated() && request.resource.data.senderId == request.auth.uid && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
+      }
+    }
+
+    // Fallback for document wildcards under settings
+    match /settings/{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}
