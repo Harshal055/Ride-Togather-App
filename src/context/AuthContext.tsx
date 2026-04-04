@@ -343,7 +343,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             // Configure Google Sign-In
             // IMPORTANT: Replace with your actual Web Client ID from Firebase Console -> Authentication -> Google
             GoogleSignin.configure({
-                webClientId: '81068042399-fuu6aipla0kiektijtkk7a1jah786vrp.apps.googleusercontent.com',
+                webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
             });
 
             await GoogleSignin.hasPlayServices();

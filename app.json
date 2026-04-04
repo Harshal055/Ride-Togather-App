@@ -1,4 +1,4 @@
-{
+﻿{
   "expo": {
     "name": "rider-group-app",
     "slug": "ridertogater",
@@ -20,7 +20,7 @@
       },
       "config": {
         "googleMaps": {
-          "apiKey": "AIzaSyDW9j9CcxTmAPw9zYj-EE_tvk4C8VOgrYs"
+          "apiKey": "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_PLACEHOLDER"
         }
       }
     },
@@ -35,7 +35,7 @@
       "googleServicesFile": "./google-services.json",
       "config": {
         "googleMaps": {
-          "apiKey": "AIzaSyDW9j9CcxTmAPw9zYj-EE_tvk4C8VOgrYs"
+          "apiKey": "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_PLACEHOLDER"
         }
       },
       "permissions": [
@@ -88,3 +88,5 @@
     "owner": "harshyaayy"
   }
 }
+
+
