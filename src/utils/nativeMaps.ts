@@ -5,17 +5,24 @@ import React from 'react';
 // react-native-maps does not formally support react-native-web without overrides, 
 // and throws codegenNativeComponent errors.
 
+const mapsApiKey = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
+const hasValidMapsKey = Boolean(
+    mapsApiKey &&
+    mapsApiKey !== 'EXPO_PUBLIC_GOOGLE_MAPS_API_KEY_PLACEHOLDER' &&
+    !mapsApiKey.includes('your_google_maps_api_key')
+);
+
 let MapView: any;
 let Marker: any;
 let Polyline: any;
 let PROVIDER_GOOGLE: any;
 
-if (Platform.OS === 'web') {
+if (Platform.OS === 'web' || !hasValidMapsKey) {
     // ---------------- Web Mock ---------------- //
     MapView = ({ children, style }: any) => React.createElement(
         View,
         { style: [style, { backgroundColor: '#e0e0e0', alignItems: 'center', justifyContent: 'center', minHeight: 200 }] },
-        React.createElement(Text, { style: { color: '#666', fontWeight: 'bold' } }, 'Map is disabled on Web'),
+        React.createElement(Text, { style: { color: '#666', fontWeight: 'bold', textAlign: 'center', padding: 12 } }, hasValidMapsKey ? 'Map is disabled on Web' : 'Map disabled: missing Google Maps API key'),
         children
     );
     Marker = () => null;

@@ -17,6 +17,7 @@ import { Region } from '../services/RegionService';
 import { Logger } from '../services/LoggerService';
 
 const GOOGLE_LAST_EMAIL_KEY = 'google_last_email';
+const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 
 interface User {
     id: string;
@@ -252,6 +253,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         try {
             const preservedGoogleEmail = await AsyncStorage.getItem(GOOGLE_LAST_EMAIL_KEY);
             await signOut(auth);
+            try {
+                await GoogleSignin.signOut();
+                await GoogleSignin.revokeAccess();
+            } catch (googleError) {
+                Logger.warn('Google sign-out cleanup failed', undefined, googleError);
+            }
             await AsyncStorage.clear();
             if (preservedGoogleEmail) {
                 await AsyncStorage.setItem(GOOGLE_LAST_EMAIL_KEY, preservedGoogleEmail);
@@ -341,9 +348,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         setLoading(true);
         try {
             // Configure Google Sign-In
-            // IMPORTANT: Replace with your actual Web Client ID from Firebase Console -> Authentication -> Google
+            if (!GOOGLE_WEB_CLIENT_ID) {
+                throw new Error('Missing Google web client ID');
+            }
             GoogleSignin.configure({
-                webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+                webClientId: GOOGLE_WEB_CLIENT_ID,
             });
 
             await GoogleSignin.hasPlayServices();
@@ -351,9 +360,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             try {
                 // Reuse previous Google session to avoid showing account chooser every time.
                 userInfo = await GoogleSignin.signInSilently();
+                if (!userInfo?.data?.idToken) {
+                    throw new Error('No ID token from silent sign-in');
+                }
             } catch {
                 const lastGoogleEmail = await AsyncStorage.getItem(GOOGLE_LAST_EMAIL_KEY);
-                userInfo = await GoogleSignin.signIn(lastGoogleEmail ? { loginHint: lastGoogleEmail } as any : undefined);
+                const signInOptions = lastGoogleEmail ? { loginHint: lastGoogleEmail } : undefined;
+                userInfo = await GoogleSignin.signIn(signInOptions as any);
+                if (!userInfo?.data?.idToken) {
+                    throw new Error('No ID token from Google sign-in');
+                }
             }
             const { idToken } = userInfo.data || {};
 
