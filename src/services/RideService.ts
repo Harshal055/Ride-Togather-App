@@ -38,6 +38,18 @@ export interface Ride {
         longitude: number;
         address?: string;
         routePolyline?: string;
+        distance?: number;
+        duration?: number;
+    };
+    performance?: {
+        target_time_sec?: number;
+        actual_time_sec?: number;
+        time_saved_sec?: number;
+        final_rank_tier?: 'NONE' | 'BRONZE' | 'SILVER' | 'GOLD';
+        final_rank_points?: number;
+        per_km_splits?: any[];
+        beat_clock_last_delta_sec?: number;
+        updated_at?: any;
     };
     [key: string]: any;
 }
@@ -134,7 +146,7 @@ export const saveDraftRide = async (
 export const createRide = async (
     hostId: string,
     name: string,
-    vehicleType: 'CAR' | 'MOTO' | 'BIKE' | 'TRANSIT' = 'CAR',
+    vehicleType: 'CAR' | 'MOTO' | 'BIKE' | 'TRANSIT' | 'SCENIC' | 'OFF_ROAD' = 'CAR',
     destination?: {
         latitude: number;
         longitude: number;
@@ -733,11 +745,24 @@ export const updateUserStats = async (userId: string, distanceToAdd: number, max
             newStreak = isTop3 ? newStreak + 1 : 0;
         }
 
+        const todayStr = new Date().toISOString().split('T')[0];
+        let dailyTopSpeed = currentStats.dailyTopSpeed || 0;
+        let dailyTopSpeedDate = currentStats.dailyTopSpeedDate || '';
+
+        if (dailyTopSpeedDate !== todayStr) {
+            dailyTopSpeed = maxSpeed;
+            dailyTopSpeedDate = todayStr;
+        } else {
+            dailyTopSpeed = Math.max(dailyTopSpeed, maxSpeed);
+        }
+
         const newStats = {
             totalRides: currentStats.totalRides || 0,
             totalDistance: (currentStats.totalDistance || 0) + distanceToAdd,
             topSpeed: Math.max(currentStats.topSpeed || 0, maxSpeed),
-            top3Streak: newStreak
+            top3Streak: newStreak,
+            dailyTopSpeed,
+            dailyTopSpeedDate
         };
 
         transaction.update(userRef, { stats: newStats });
@@ -765,9 +790,29 @@ export const updateRideStatus = async (rideId: string, status: 'WAITING' | 'IN_P
     });
 };
 
+export const updateRidePerformanceSummary = async (
+    rideId: string,
+    summary: {
+        target_time_sec: number;
+        actual_time_sec: number;
+        time_saved_sec: number;
+        final_rank_tier: 'NONE' | 'BRONZE' | 'SILVER' | 'GOLD';
+        final_rank_points: number;
+        per_km_splits: any[];
+        beat_clock_last_delta_sec: number;
+    }
+) => {
+    await db.collection('rides').doc(rideId).set({
+        performance: {
+            ...summary,
+            updated_at: firebase.firestore.FieldValue.serverTimestamp()
+        }
+    }, { merge: true });
+};
+
 export interface Hazard {
     id: string;
-    type: 'POLICE' | 'ACCIDENT' | 'HAZARD' | 'TRAFFIC' | 'SOS';
+    type: 'POLICE' | 'ACCIDENT' | 'HAZARD' | 'TRAFFIC' | 'SOS' | 'RAIN';
     latitude: number;
     longitude: number;
     reportedBy: string;
@@ -776,7 +821,7 @@ export interface Hazard {
 
 export const reportHazard = async (
     rideId: string,
-    type: 'POLICE' | 'ACCIDENT' | 'HAZARD' | 'TRAFFIC' | 'SOS',
+    type: 'POLICE' | 'ACCIDENT' | 'HAZARD' | 'TRAFFIC' | 'SOS' | 'RAIN',
     latitude: number,
     longitude: number,
     userId: string
@@ -854,4 +899,19 @@ export const confirmHelmet = async (rideId: string, userId: string) => {
         });
         transaction.update(rideRef, { participants: updated });
     });
+};
+
+export const rateRide = async (rideId: string, userId: string, rating: number, comment?: string) => {
+    try {
+        await db.collection('rides').doc(rideId).collection('ratings').doc(userId).set({
+            userId,
+            rating,
+            comment: comment || '',
+            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        console.log(`Ride ${rideId} rated ${rating} stars by ${userId}`);
+    } catch (error) {
+        console.error("Error rating ride:", error);
+        throw error;
+    }
 };

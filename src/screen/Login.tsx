@@ -74,7 +74,11 @@ export default function Login({ navigation }: LoginProps) {
     let hasError = false;
     if (!email) { setEmailError("Email is required"); hasError = true; }
     if (!password) { setPasswordError("Password is required"); hasError = true; }
-    if (!termsAccepted) { Alert.alert("Terms Required", "Please accept the Terms & Conditions to sign in."); return; }
+    if (!termsAccepted) {
+      Alert.alert("Terms Required", "Please review and accept the Terms & Conditions to sign in.");
+      setShowTerms(true);
+      return;
+    }
     if (hasError) return;
 
     try {
@@ -86,6 +90,8 @@ export default function Login({ navigation }: LoginProps) {
         setEmailError("Account not found");
       } else if (error.code === 'auth/too-many-requests') {
         Alert.error("Access Blocked", "Too many failed attempts. Try again later.");
+      } else if (error.code === 'account/deleted') {
+        Alert.error("Account Deleted", "This account has already been deleted and can no longer be accessed.");
       } else {
         Alert.error("Login Failed", error.message);
       }
@@ -270,6 +276,11 @@ export default function Login({ navigation }: LoginProps) {
           </Pressable>
         </Animated.View>
       </KeyboardAvoidingView>
+
+      <TermsModal
+        visible={showTerms}
+        onClose={() => setShowTerms(false)}
+      />
     </View>
   );
 }

@@ -18,6 +18,8 @@ import { Logger } from '../services/LoggerService';
 
 const GOOGLE_LAST_EMAIL_KEY = 'google_last_email';
 const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+const ACCOUNT_DELETE_CONFIRM_TEXT = 'DELETE MY ACCOUNT';
+const ACCOUNT_DELETE_GRACE_MS = 24 * 60 * 60 * 1000;
 
 interface User {
     id: string;
@@ -41,6 +43,13 @@ interface User {
         topSpeed: number; // in km/h
     };
     gender?: 'male' | 'female' | 'other';
+    accountDeletion?: {
+        status: 'pending' | 'cancelled' | 'deleted';
+        requestedAt?: string;
+        effectiveAt?: string;
+        cancelledAt?: string;
+        deletedAt?: string;
+    };
 }
 
 interface AuthContextType {
@@ -52,7 +61,8 @@ interface AuthContextType {
     logout: () => Promise<void>;
     updateUserProfile: (data: Partial<User>) => Promise<void>;
     checkUsernameAvailable: (username: string) => Promise<boolean>;
-    deleteAccount: (password: string) => Promise<void>;
+    deleteAccount: (password: string, confirmationText: string) => Promise<void>;
+    cancelAccountDeletion: () => Promise<void>;
     loginWithGoogle: () => Promise<void>;
 }
 
@@ -66,6 +76,7 @@ const AuthContext = createContext<AuthContextType>({
     updateUserProfile: async () => { },
     checkUsernameAvailable: async () => true,
     deleteAccount: async () => { },
+    cancelAccountDeletion: async () => { },
     loginWithGoogle: async () => { },
 });
 
@@ -73,6 +84,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const [user, setUser] = useState<User | null>(null);
     const [isSuperAdmin, setIsSuperAdmin] = useState(false);
     const [loading, setLoading] = useState(true);
+
+    const toAppError = useCallback((err: any, fallbackMessage: string) => {
+        const message = err?.message || fallbackMessage;
+        const wrapped: any = new Error(message);
+        if (err?.code) wrapped.code = err.code;
+        return wrapped;
+    }, []);
+
+    const nowIso = () => new Date().toISOString();
+    const toMs = (isoLike?: string) => (isoLike ? new Date(isoLike).getTime() : 0);
 
     // Listen to Firebase auth state changes and token refreshes
     useEffect(() => {
@@ -111,6 +132,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     setIsSuperAdmin(superAdmin);
 
                     if (userDoc.exists) {
+                        const deletion = userData?.accountDeletion;
+                        if (deletion?.status === 'pending' && toMs(deletion?.effectiveAt) <= Date.now()) {
+                            await db.collection('users').doc(firebaseUser.uid).set({
+                                accountDeletion: {
+                                    ...deletion,
+                                    status: 'deleted',
+                                    deletedAt: nowIso(),
+                                }
+                            }, { merge: true });
+                            await signOut(auth);
+                            return;
+                        }
+
                         setUser(prev => ({
                             ...prev!, // Safe assertion as we just set it above
                             username: userData?.username || '',
@@ -122,6 +156,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                             bikeDetails: userData?.bikeDetails || {},
                             emergencyContact: userData?.emergencyContact || {},
                             stats: userData?.stats || { totalRides: 0, totalDistance: 0, topSpeed: 0 },
+                            accountDeletion: userData?.accountDeletion || undefined,
                         }));
                     }
                 } catch (e: any) {
@@ -163,7 +198,30 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                 email = usernameDoc.data()?.email;
             }
 
-            await signInWithEmailAndPassword(auth, email, pass);
+            const credential = await signInWithEmailAndPassword(auth, email, pass);
+            const userDoc = await db.collection('users').doc(credential.user.uid).get();
+            const accountDeletion = userDoc.data()?.accountDeletion;
+
+            if (accountDeletion?.status === 'deleted') {
+                await signOut(auth);
+                const err: any = new Error('This account has been deleted and can no longer be accessed.');
+                err.code = 'account/deleted';
+                throw err;
+            }
+
+            if (accountDeletion?.status === 'pending' && toMs(accountDeletion?.effectiveAt) <= Date.now()) {
+                await db.collection('users').doc(credential.user.uid).set({
+                    accountDeletion: {
+                        ...accountDeletion,
+                        status: 'deleted',
+                        deletedAt: nowIso(),
+                    }
+                }, { merge: true });
+                await signOut(auth);
+                const err: any = new Error('This account has been deleted and can no longer be accessed.');
+                err.code = 'account/deleted';
+                throw err;
+            }
 
             // Trigger country detection on login to ensure region access
             await Region.detectCountry();
@@ -171,9 +229,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             // Safety: Listener should handle state, but if it lags, we unset loading here
         } catch (e: any) {
             setLoading(false);
-            throw new Error(e.message || "Login failed");
+            throw toAppError(e, 'Login failed');
         }
-    }, []);
+    }, [toAppError]);
 
     const register = useCallback(async (email: string, pass: string, fullName: string, username: string) => {
         setLoading(true);
@@ -245,9 +303,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             }
         } catch (e: any) {
             setLoading(false);
-            throw new Error(e.message || "Registration failed");
+            throw toAppError(e, 'Registration failed');
         }
-    }, []);
+    }, [toAppError]);
 
     const logout = useCallback(async () => {
         try {
@@ -307,13 +365,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             // Update local state
             setUser(prev => prev ? { ...prev, ...data } : null);
         } catch (e: any) {
-            throw new Error(e.message || "Failed to update profile");
+            throw toAppError(e, 'Failed to update profile');
         }
-    }, [user, checkUsernameAvailable]);
+    }, [user, checkUsernameAvailable, toAppError]);
 
-    // Delete account with password confirmation
-    const deleteAccount = useCallback(async (password: string): Promise<void> => {
+    // Schedule account deletion with 24h grace period
+    const deleteAccount = useCallback(async (password: string, confirmationText: string): Promise<void> => {
         if (!user || !auth.currentUser) throw new Error('No user logged in');
+        if ((confirmationText || '').trim().toUpperCase() !== ACCOUNT_DELETE_CONFIRM_TEXT) {
+            const mismatch: any = new Error(`Please type "${ACCOUNT_DELETE_CONFIRM_TEXT}" to confirm.`);
+            mismatch.code = 'account/confirm-text-mismatch';
+            throw mismatch;
+        }
 
         try {
             // Re-authenticate user before deletion
@@ -321,27 +384,47 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             const credential = EmailAuthProvider.credential(user.email, password);
             await reauthenticateWithCredential(auth.currentUser, credential);
 
-            // Delete username reservation
-            if (user.username) {
-                await db.collection('usernames').doc(user.username.toLowerCase()).delete();
-            }
+            const requestedAt = nowIso();
+            const effectiveAt = new Date(Date.now() + ACCOUNT_DELETE_GRACE_MS).toISOString();
+            await db.collection('users').doc(user.id).set({
+                accountDeletion: {
+                    status: 'pending',
+                    requestedAt,
+                    effectiveAt,
+                    cancelledAt: null,
+                    deletedAt: null,
+                }
+            }, { merge: true });
 
-            // Delete user document
-            await db.collection('users').doc(user.id).delete();
-
-            // Delete Firebase Auth user
-            await auth.currentUser.delete();
-
-            // Clear local storage
-            await AsyncStorage.clear();
-
-            setUser(null);
+            await signOut(auth);
         } catch (e: any) {
-            if (e.code === 'auth/wrong-password') {
-                throw new Error('Incorrect password');
+            if (e?.code === 'auth/wrong-password') {
+                const wrongPass: any = new Error('Incorrect password');
+                wrongPass.code = e.code;
+                throw wrongPass;
             }
-            throw new Error(e.message || 'Failed to delete account');
+            throw toAppError(e, 'Failed to schedule account deletion');
         }
+    }, [user, toAppError]);
+
+    const cancelAccountDeletion = useCallback(async (): Promise<void> => {
+        if (!user || !auth.currentUser) throw new Error('No user logged in');
+        const userRef = db.collection('users').doc(user.id);
+        const userDoc = await userRef.get();
+        const deletion = userDoc.data()?.accountDeletion;
+        if (!deletion || deletion.status !== 'pending') return;
+        if (toMs(deletion?.effectiveAt) <= Date.now()) {
+            const expired: any = new Error('24-hour recovery window is over. This account can no longer be restored.');
+            expired.code = 'account/deletion-window-expired';
+            throw expired;
+        }
+        await userRef.set({
+            accountDeletion: {
+                ...deletion,
+                status: 'cancelled',
+                cancelledAt: nowIso(),
+            }
+        }, { merge: true });
     }, [user]);
 
     const loginWithGoogle = useCallback(async () => {
@@ -442,17 +525,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             await Region.detectCountry();
 
         } catch (error: any) {
-            if (error.code === '12501') {
+            if (error?.code === '12501') {
                 // User cancelled the sign-in flow
                 Logger.info('User cancelled Google Sign-In');
             } else {
                 Logger.error('Google Sign-In Error', error);
-                throw new Error(error.message || "Google Sign-In failed");
+                throw toAppError(error, 'Google Sign-In failed');
             }
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [toAppError]);
 
     const contextValue = useMemo(() => ({
         user,
@@ -464,8 +547,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         updateUserProfile,
         checkUsernameAvailable,
         deleteAccount,
+        cancelAccountDeletion,
         loginWithGoogle,
-    }), [user, isSuperAdmin, loading, login, register, logout, updateUserProfile, checkUsernameAvailable, deleteAccount, loginWithGoogle]);
+    }), [user, isSuperAdmin, loading, login, register, logout, updateUserProfile, checkUsernameAvailable, deleteAccount, cancelAccountDeletion, loginWithGoogle]);
 
     return (
         <AuthContext.Provider value={contextValue}>

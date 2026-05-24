@@ -1,4 +1,4 @@
-﻿{
+{
   "expo": {
     "name": "rider-group-app",
     "slug": "ridertogater",
@@ -17,11 +17,6 @@
       "bundleIdentifier": "com.ridergroup.app",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      },
-      "config": {
-        "googleMaps": {
-          "apiKey": "${EXPO_PUBLIC_GOOGLE_MAPS_API_KEY}"
-        }
       }
     },
     "android": {
@@ -35,7 +30,7 @@
       "googleServicesFile": "./google-services.json",
       "config": {
         "googleMaps": {
-          "apiKey": "${EXPO_PUBLIC_GOOGLE_MAPS_API_KEY}"
+          "apiKey": "AIzaSyDW9j9CcxTmAPw9zYj-EE_tvk4C8VOgrYs"
         }
       },
       "permissions": [

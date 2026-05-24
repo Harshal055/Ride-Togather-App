@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { View, Text, StyleSheet, Pressable, Vibration, TouchableOpacity, Image, Platform, Linking, Animated, ActivityIndicator } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Alert } from '../utils/Alert';
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from '../utils/nativeMaps';
 import { useSafeAreaInsets, SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { requestLocationPermissions, watchPosition, initializeOfflineService, getOfflineQueueSize, isNetworkOnline } from '../services/LocationService';
-import { updateRiderLocation, subscribeToLocations, subscribeToRide, deleteRide, leaveRide, addRideStop, suggestStop, approveStop, rejectStop, updateUserStats, incrementTotalRides, updateGroupETA, updateRideStatus, clearLocationThrottle, subscribeToAlerts, reportHazard, subscribeToHazards, deleteHazard, RiderStatus, Hazard, recordRideHistory, updateRideRoute, confirmHelmet } from '../services/RideService';
+import { updateRiderLocation, subscribeToLocations, subscribeToRide, deleteRide, leaveRide, addRideStop, suggestStop, approveStop, rejectStop, updateUserStats, incrementTotalRides, updateGroupETA, updateRideStatus, clearLocationThrottle, subscribeToAlerts, reportHazard, subscribeToHazards, deleteHazard, RiderStatus, Hazard, recordRideHistory, updateRideRoute, confirmHelmet, updateRidePerformanceSummary } from '../services/RideService';
 import { Bike, LogOut, MessageSquare, TriangleAlert, Navigation, MapPin, Locate, Trash2, Fuel, Coffee, Bed, Plus, Check, Users, User, Mic, Calendar } from 'lucide-react-native';
 import * as Location from 'expo-location';
 import { voiceDropService } from '../services/VoiceDropService';
@@ -28,8 +29,12 @@ import { useTheme } from '../context/ThemeContext';
 import { useSettings } from '../context/SettingsContext';
 import { Logger } from '../services/LoggerService';
 import { Telemetry } from '../services/TelemetryService';
+import { db } from '../firebase/firebaseConfig';
+import { initRollingSpeedState, updateRollingAverageSpeedMps, maybeCreateKmSplits, computeBeatClockDeltaSec, computeFinalTimeSavedSec, computeRank, formatSignedClock } from '../utils/performanceUtils';
+import { TermsModal } from '../components/TermsModal';
 
-const noopLocationChange = () => { };
+const CRASH_DETECTION_PREF_KEY = '@safety_crash_detection_enabled';
+const RIDE_TERMS_ACCEPTED_KEY = '@ride_terms_accepted_v1';
 
 export default function MapScreen({ navigation, route }: any) {
     const insets = useSafeAreaInsets();
@@ -37,13 +42,15 @@ export default function MapScreen({ navigation, route }: any) {
     const floatingBottomClearance = tabBarBottom + 70 + 12;
     const { user } = useAuth();
     const { theme, colors } = useTheme();
+    const settings = useSettings();
 
     // Map Refs
     const mapRef = useRef<any>(null);
 
     const styles = useMemo(() => createStyles(colors), [colors]);
     const mapBackgroundColor = theme === 'dark' ? '#242f3e' : '#FFFFFF';
-    const mapStyle = theme === 'dark' ? darkMapStyle : [];
+    const mapStyle = theme === 'dark' ? darkMapStyle : undefined;
+    const mapThemeKey = theme === 'dark' ? 'dark' : 'light';
 
     const [location, setLocation] = useState<Location.LocationObject | null>(null);
     const [speed, setSpeed] = useState(0);
@@ -51,6 +58,19 @@ export default function MapScreen({ navigation, route }: any) {
     // Session Stats Refs
     const sessionDistanceRef = useRef(0);
     const sessionMaxSpeedRef = useRef(0);
+    const performanceRef = useRef({
+        startMs: 0,
+        targetSec: 0,
+        totalDistanceM: 0,
+        lastLat: null as number | null,
+        lastLng: null as number | null,
+        rolling: initRollingSpeedState(15000),
+        splits: [] as any[],
+        splitStartMs: 0,
+        lastSplitKmIndex: 0,
+        lastBeatDeltaSec: 0,
+    });
+    const [beatClockDeltaSec, setBeatClockDeltaSec] = useState(0);
 
     // Ride State
     const [rideCode, setRideCode] = useState<string | null>(null);
@@ -63,6 +83,7 @@ export default function MapScreen({ navigation, route }: any) {
     const [participantCount, setParticipantCount] = useState(1);
     const [isHost, setIsHost] = useState(false);
     const [rideStatus, setRideStatus] = useState<'WAITING' | 'IN_PROGRESS'>('WAITING');
+    const [startingRide, setStartingRide] = useState(false);
     const [isUserOffRoute, setIsUserOffRoute] = useState(false);
     const [groupETA, setGroupETA] = useState<number | null>(null);
     const [trafficStatus, setTrafficStatus] = useState<'OK' | 'HEAVY' | 'SEVERE'>('OK');
@@ -73,6 +94,8 @@ export default function MapScreen({ navigation, route }: any) {
     const [showScheduleModal, setShowScheduleModal] = useState(false);
     const [scheduledTime, setScheduledTime] = useState<string | null>(null);
     const [showWeatherModal, setShowWeatherModal] = useState(false);
+    const [showRideTermsModal, setShowRideTermsModal] = useState(false);
+    const [rideTermsAccepted, setRideTermsAccepted] = useState(false);
     const [selectedRouteIndex, setSelectedRouteIndex] = useState(0);
     const [memberRoutes, setMemberRoutes] = useState<{ [userId: string]: { coordinates: any[], distance: number, duration: number } }>({});
 
@@ -88,9 +111,11 @@ export default function MapScreen({ navigation, route }: any) {
     const [showMemberDrawer, setShowMemberDrawer] = useState(false);
     const [offlineQueueSize, setOfflineQueueSize] = useState(0);
     const [isOnline, setIsOnline] = useState(true);
+    const [uiExpanded, setUiExpanded] = useState(false);
     // Hazard State
     const [hazards, setHazards] = useState<Hazard[]>([]);
     const [showReportMenu, setShowReportMenu] = useState(false);
+    const [crashDetectionEnabled, setCrashDetectionEnabled] = useState(true);
 
     // Timer State
     const [rideDuration, setRideDuration] = useState(0);
@@ -123,6 +148,25 @@ export default function MapScreen({ navigation, route }: any) {
     useEffect(() => { destinationRef.current = destination; }, [destination]);
     useEffect(() => { riderLocationsRef.current = riderLocations; }, [riderLocations]);
 
+    useEffect(() => {
+        let mounted = true;
+        (async () => {
+            try {
+                const crashPref = await AsyncStorage.getItem(CRASH_DETECTION_PREF_KEY);
+                if (mounted && crashPref !== null) {
+                    setCrashDetectionEnabled(crashPref === 'true');
+                }
+                const termsPref = await AsyncStorage.getItem(RIDE_TERMS_ACCEPTED_KEY);
+                if (mounted && termsPref === 'true') {
+                    setRideTermsAccepted(true);
+                }
+            } catch {
+                // Keep default enabled on read failure.
+            }
+        })();
+        return () => { mounted = false; };
+    }, []);
+
     // Initialize Voice Drop Listener
     useEffect(() => {
         if (rideId && user) {
@@ -147,6 +191,13 @@ export default function MapScreen({ navigation, route }: any) {
             pulseAnim.setValue(1);
         }
     }, [rideStatus, isHost]);
+
+    useEffect(() => {
+        // Keep ride screen focused when ride starts.
+        if (rideStatus === 'IN_PROGRESS') {
+            setUiExpanded(false);
+        }
+    }, [rideStatus]);
 
     // Network Check
     useEffect(() => {
@@ -191,6 +242,7 @@ export default function MapScreen({ navigation, route }: any) {
         if (route.params?.rideCode) {
             setRideCode(route.params.rideCode);
             if (route.params?.rideId) setRideId(route.params.rideId);
+            if (route.params?.isLeader) setIsHost(true);
             if (route.params?.autoShowQR) setShowQR(true);
 
             // INSTANT ROUTE RENDER (From Creation Data)
@@ -204,7 +256,7 @@ export default function MapScreen({ navigation, route }: any) {
                 }
             }
         }
-    }, [route.params?.rideCode]);
+    }, [route.params?.rideCode, route.params?.isLeader]);
 
     // 1. Subscribe to Ride Meta
     useEffect(() => {
@@ -231,7 +283,7 @@ export default function MapScreen({ navigation, route }: any) {
             }
 
             setRideId(ride.id);
-            if (user && ride.hostId === user.id) setIsHost(true);
+            setIsHost(Boolean(user?.id && ride.hostId === user.id));
             if (ride.status) {
                 setRideStatus(ride.status);
                 // Start timer if IN_PROGRESS
@@ -240,6 +292,18 @@ export default function MapScreen({ navigation, route }: any) {
                     timerIntervalRef.current = setInterval(() => {
                         setRideDuration(prev => prev + 1);
                     }, 1000);
+                    const perfStart = Date.now();
+                    performanceRef.current.startMs = perfStart;
+                    performanceRef.current.splitStartMs = perfStart;
+                    performanceRef.current.targetSec = ride?.destination?.duration || destination?.duration || 0;
+                    performanceRef.current.totalDistanceM = 0;
+                    performanceRef.current.lastLat = null;
+                    performanceRef.current.lastLng = null;
+                    performanceRef.current.rolling = initRollingSpeedState(15000);
+                    performanceRef.current.splits = [];
+                    performanceRef.current.lastSplitKmIndex = 0;
+                    performanceRef.current.lastBeatDeltaSec = 0;
+                    setBeatClockDeltaSec(0);
 
                     // Announce Start
                     import('../services/VoiceService').then(({ voiceService }) => {
@@ -279,7 +343,7 @@ export default function MapScreen({ navigation, route }: any) {
             }
         });
         return () => unsubRide();
-    }, [rideCode]);
+    }, [rideCode, user?.id]);
 
     // Zoom to route
     useEffect(() => {
@@ -435,6 +499,10 @@ export default function MapScreen({ navigation, route }: any) {
     // Handle Speed changes and Pass to SafetyService
     useEffect(() => {
         if (!rideCode) return;
+        if (!crashDetectionEnabled || settings.analytics.enableCrashlytics === false) {
+            stopCrashDetection();
+            return;
+        }
         updateAccelMonitoring(speed, () => {
             const now = Date.now();
             // Debounce: 10 seconds
@@ -442,7 +510,7 @@ export default function MapScreen({ navigation, route }: any) {
             lastCrashTimeRef.current = now;
             navigation.navigate('SOS', { rideCode, rideId, location: locationRef.current?.coords, autoTrigger: true });
         });
-    }, [speed, rideCode, rideId]);
+    }, [speed, rideCode, rideId, crashDetectionEnabled, settings.analytics.enableCrashlytics]);
 
     // 4. Position Watching
     useEffect(() => {
@@ -462,6 +530,45 @@ export default function MapScreen({ navigation, route }: any) {
                 const s = msToKmh(loc.coords.speed);
                 setSpeed(s);
                 speedRef.current = s;
+                sessionMaxSpeedRef.current = Math.max(sessionMaxSpeedRef.current, s);
+
+                if (rideStatus === 'IN_PROGRESS') {
+                    const perf = performanceRef.current;
+                    const nowMs = Date.now();
+                    const rollingMps = updateRollingAverageSpeedMps(perf.rolling, nowMs, loc.coords.speed || 0);
+
+                    if (perf.lastLat !== null && perf.lastLng !== null) {
+                        const segmentMeters = getDistance(perf.lastLat, perf.lastLng, loc.coords.latitude, loc.coords.longitude);
+                        perf.totalDistanceM += Math.max(0, segmentMeters);
+                        sessionDistanceRef.current = perf.totalDistanceM / 1000;
+
+                        const splitResult = maybeCreateKmSplits(
+                            perf.totalDistanceM,
+                            nowMs,
+                            perf.splitStartMs,
+                            perf.lastSplitKmIndex,
+                            rollingMps
+                        );
+                        if (splitResult.created.length > 0) {
+                            perf.splits.push(...splitResult.created);
+                        }
+                        perf.splitStartMs = splitResult.nextSplitStartMs;
+                        perf.lastSplitKmIndex = splitResult.nextKmIndex;
+                    }
+
+                    perf.lastLat = loc.coords.latitude;
+                    perf.lastLng = loc.coords.longitude;
+
+                    const totalRouteDistance = destinationRef.current?.distance || 0;
+                    if (perf.startMs > 0 && totalRouteDistance > 0) {
+                        const elapsedSec = Math.max(0, (nowMs - perf.startMs) / 1000);
+                        const remainingM = Math.max(0, totalRouteDistance - perf.totalDistanceM);
+                        const targetSec = perf.targetSec || destinationRef.current?.duration || 0;
+                        const deltaSec = computeBeatClockDeltaSec(targetSec, elapsedSec, remainingM, rollingMps);
+                        perf.lastBeatDeltaSec = deltaSec;
+                        setBeatClockDeltaSec(deltaSec);
+                    }
+                }
 
                 if (rideId && user?.id) {
                     updateRiderLocation(
@@ -660,6 +767,22 @@ export default function MapScreen({ navigation, route }: any) {
                 text: isHost ? "End" : "Leave", style: 'destructive', onPress: async () => {
                     if (!rideId || !user) return;
                     try {
+                        const perf = performanceRef.current;
+                        const actualTimeSec = perf.startMs > 0 ? Math.max(0, Math.round((Date.now() - perf.startMs) / 1000)) : Math.round(rideDuration || 0);
+                        const targetTimeSec = Math.max(0, Math.round(perf.targetSec || destinationRef.current?.duration || destination?.duration || 0));
+                        const timeSavedSec = computeFinalTimeSavedSec(targetTimeSec, actualTimeSec);
+                        const rank = computeRank(timeSavedSec);
+
+                        await updateRidePerformanceSummary(rideId, {
+                            target_time_sec: targetTimeSec,
+                            actual_time_sec: actualTimeSec,
+                            time_saved_sec: timeSavedSec,
+                            final_rank_tier: rank.tier,
+                            final_rank_points: rank.points,
+                            per_km_splits: perf.splits,
+                            beat_clock_last_delta_sec: Number.isFinite(perf.lastBeatDeltaSec) ? perf.lastBeatDeltaSec : 0
+                        });
+
                         await updateUserStats(user.id, sessionDistanceRef.current, sessionMaxSpeedRef.current);
                         if (isHost) await deleteRide(rideId);
                         else await leaveRide(rideId, user.id);
@@ -804,6 +927,7 @@ export default function MapScreen({ navigation, route }: any) {
     const handleMapTouchStart = useCallback(() => {
         userInteractedRef.current = true;
         setFollowingUser(false);
+        setUiExpanded(false);
         Telemetry.trackEvent('map_touch_start', { rideId: rideId || undefined });
     }, [rideId]);
 
@@ -811,6 +935,59 @@ export default function MapScreen({ navigation, route }: any) {
         const message = `Join my RideToGather group! Our Ride Code is: ${rideCode}`;
         Linking.openURL(`whatsapp://send?text=${encodeURIComponent(message)}`);
     }, [rideCode]);
+
+    const startRideCore = useCallback(async () => {
+        if (startingRide) return;
+        setStartingRide(true);
+        try {
+            let targetRideId = rideId;
+
+            // Fallback: resolve ride document from code when route param timing delays rideId.
+            if (!targetRideId && rideCode) {
+                const snapshot = await db.collection('rides').where('code', '==', rideCode).limit(1).get();
+                if (!snapshot.empty) {
+                    targetRideId = snapshot.docs[0].id;
+                    setRideId(targetRideId);
+                }
+            }
+
+            if (!targetRideId) {
+                Alert.alert('Please Wait', 'Ride is still loading. Try again in a moment.');
+                return;
+            }
+
+            if (scheduledTime) {
+                setScheduledTime(null);
+            }
+
+            await updateRideStatus(targetRideId, 'IN_PROGRESS');
+            setRideStatus('IN_PROGRESS');
+        } catch (e: any) {
+            Logger.error('Start Ride failed', e, { rideId: rideId || undefined, rideCode: rideCode || undefined });
+            Alert.alert('Start Failed', e?.message || 'Could not start ride. Please try again.');
+        } finally {
+            setStartingRide(false);
+        }
+    }, [startingRide, rideId, rideCode, scheduledTime]);
+
+    const handleStartRide = useCallback(async () => {
+        if (!rideTermsAccepted) {
+            setShowRideTermsModal(true);
+            return;
+        }
+        await startRideCore();
+    }, [rideTermsAccepted, startRideCore]);
+
+    const handleAcceptRideTerms = useCallback(async () => {
+        try {
+            await AsyncStorage.setItem(RIDE_TERMS_ACCEPTED_KEY, 'true');
+            setRideTermsAccepted(true);
+            setShowRideTermsModal(false);
+            await startRideCore();
+        } catch {
+            Alert.alert('Terms Error', 'Could not save your consent. Please try again.');
+        }
+    }, [startRideCore]);
 
     const handleConfirmHelmetPress = useCallback(() => {
         if (!rideId || !user?.id) return;
@@ -825,6 +1002,7 @@ export default function MapScreen({ navigation, route }: any) {
     return (
         <View style={styles.container}>
             <MapView
+                key={mapThemeKey}
                 ref={mapRef}
                 style={[styles.map, { backgroundColor: mapBackgroundColor }]}
                 provider={PROVIDER_GOOGLE}
@@ -836,8 +1014,7 @@ export default function MapScreen({ navigation, route }: any) {
                 loadingEnabled={true}
                 loadingBackgroundColor={mapBackgroundColor}
                 loadingIndicatorColor={colors.primary}
-                customMapStyle={mapStyle}
-                onUserLocationChange={noopLocationChange} // Fix for "Unsupported top level event type" error
+                customMapStyle={mapStyle as any}
                 onTouchStart={handleMapTouchStart}
             >
                 {/* Route Polyline (calculated by OSRM) */}
@@ -1061,7 +1238,7 @@ export default function MapScreen({ navigation, route }: any) {
                 />
 
                 {/* --- Pre-Ride Indian Context Banners --- */}
-                {rideStatus === 'WAITING' && (
+                {uiExpanded && rideStatus === 'WAITING' && (
                     <View style={{ position: 'absolute', top: insets.top + (destination ? 120 : 60), left: 20, right: 20, zIndex: 90, gap: 10 }}>
                         {/* Weather Alert Banner */}
                         {destination && (
@@ -1131,23 +1308,50 @@ export default function MapScreen({ navigation, route }: any) {
                     <Text style={styles.speedValue}>{speed}</Text>
                     <Text style={styles.speedLabel}>km/h</Text>
                     {rideStatus === 'IN_PROGRESS' && (
-                        <View style={styles.timerBadge}>
-                            <Text style={styles.timerText}>
-                                {new Date(rideDuration * 1000).toISOString().substr(11, 8)}
-                            </Text>
-                        </View>
+                        <>
+                            <View style={styles.timerBadge}>
+                                <Text style={styles.timerText}>
+                                    {new Date(rideDuration * 1000).toISOString().substr(11, 8)}
+                                </Text>
+                            </View>
+                            <View style={[styles.timerBadge, { marginTop: 6, backgroundColor: beatClockDeltaSec <= 0 ? '#1B5E20' : '#B71C1C' }]}>
+                                <Text style={styles.timerText}>
+                                    {formatSignedClock(beatClockDeltaSec)}
+                                </Text>
+                            </View>
+                        </>
                     )}
                 </View>
 
                 {/* Unified FAB Stack */}
-                <View style={[styles.fabStack, { top: insets.top + 20 }]}>
-                    {/* Friends Button (Always Visible) */}
+                <View style={[styles.fabStack, { top: destination ? insets.top + 150 : insets.top + 95 }]}>
+                    {/* Minimal/Expanded toggle */}
                     <Pressable
-                        style={[styles.fab, { backgroundColor: colors.surface, borderColor: colors.primary }]}
-                        onPress={() => navigation.navigate('Friends')}
+                        style={[
+                            styles.fab,
+                            {
+                                backgroundColor: colors.primary,
+                                borderColor: colors.primary,
+                                width: 64,
+                                height: 64,
+                                borderRadius: 32,
+                            },
+                        ]}
+                        onPress={() => setUiExpanded(prev => !prev)}
                     >
-                        <Users size={22} color={colors.primary} />
+                        <Text style={{ color: colors.background, fontWeight: '900', fontSize: 11 }}>
+                            {uiExpanded ? 'LESS' : 'MORE'}
+                        </Text>
                     </Pressable>
+
+                    {uiExpanded && (
+                        <Pressable
+                            style={[styles.fab, { backgroundColor: colors.surface, borderColor: colors.primary }]}
+                            onPress={() => navigation.navigate('Friends')}
+                        >
+                            <Users size={22} color={colors.primary} />
+                        </Pressable>
+                    )}
 
                     {rideCode && (
                         <>
@@ -1155,38 +1359,42 @@ export default function MapScreen({ navigation, route }: any) {
                                 <Text style={{ fontSize: 16, fontWeight: '900', color: '#fff' }}>SOS</Text>
                             </Pressable>
 
-                            <Pressable style={styles.fab} onPress={() => navigation.navigate('RideChat', { rideCode, rideId })}>
-                                <MessageSquare size={22} color={colors.primary} />
-                            </Pressable>
+                            {uiExpanded && (
+                                <>
+                                    <Pressable style={styles.fab} onPress={() => navigation.navigate('RideChat', { rideCode, rideId })}>
+                                        <MessageSquare size={22} color={colors.primary} />
+                                    </Pressable>
 
-                            {/* Voice Report (Walkie-Talkie) Button */}
-                            <Pressable
-                                style={[styles.fab, isRecordingVoiceRef.current && { backgroundColor: '#FF4444', borderColor: '#FF4444' }]}
-                                onPressIn={async () => {
-                                    isRecordingVoiceRef.current = true;
-                                    Vibration.vibrate(50);
-                                    await voiceDropService.startRecording();
-                                }}
-                                onPressOut={async () => {
-                                    if (isRecordingVoiceRef.current && rideId && user) {
-                                        isRecordingVoiceRef.current = false;
-                                        await voiceDropService.stopRecordingAndSend(
-                                            rideId, user.id, user.displayName || user.username || 'Rider'
-                                        );
-                                        Vibration.vibrate([0, 50, 50, 50]); // Completion haptic
-                                    }
-                                }}
-                            >
-                                <Mic size={22} color={isRecordingVoiceRef.current ? '#FFF' : colors.primary} />
-                            </Pressable>
+                                    {/* Voice Report (Walkie-Talkie) Button */}
+                                    <Pressable
+                                        style={[styles.fab, isRecordingVoiceRef.current && { backgroundColor: '#FF4444', borderColor: '#FF4444' }]}
+                                        onPressIn={async () => {
+                                            isRecordingVoiceRef.current = true;
+                                            Vibration.vibrate(50);
+                                            await voiceDropService.startRecording();
+                                        }}
+                                        onPressOut={async () => {
+                                            if (isRecordingVoiceRef.current && rideId && user) {
+                                                isRecordingVoiceRef.current = false;
+                                                await voiceDropService.stopRecordingAndSend(
+                                                    rideId, user.id, user.displayName || user.username || 'Rider'
+                                                );
+                                                Vibration.vibrate([0, 50, 50, 50]); // Completion haptic
+                                            }
+                                        }}
+                                    >
+                                        <Mic size={22} color={isRecordingVoiceRef.current ? '#FFF' : colors.primary} />
+                                    </Pressable>
 
-                            <Pressable style={styles.fab} onPress={() => setShowMemberDrawer(true)}>
-                                <User size={22} color={colors.primary} />
-                            </Pressable>
+                                    <Pressable style={styles.fab} onPress={() => setShowMemberDrawer(true)}>
+                                        <User size={22} color={colors.primary} />
+                                    </Pressable>
 
-                            <Pressable style={[styles.fab, { backgroundColor: '#FFA000', borderColor: '#FFA000' }]} onPress={() => setShowReportMenu(true)}>
-                                <TriangleAlert size={22} color="black" />
-                            </Pressable>
+                                    <Pressable style={[styles.fab, { backgroundColor: '#FFA000', borderColor: '#FFA000' }]} onPress={() => setShowReportMenu(true)}>
+                                        <TriangleAlert size={22} color="black" />
+                                    </Pressable>
+                                </>
+                            )}
                         </>
                     )}
                 </View>
@@ -1203,7 +1411,7 @@ export default function MapScreen({ navigation, route }: any) {
                 )}
 
                 {/* Quick Invite Button */}
-                {isHost && rideStatus === 'WAITING' && (
+                {uiExpanded && isHost && rideStatus === 'WAITING' && (
                     <TouchableOpacity
                         style={[styles.quickInviteBtn, { bottom: (destination ? 240 : 100) + Math.max(0, insets.bottom) }]}
                         onPress={handleShareRide}
@@ -1214,7 +1422,7 @@ export default function MapScreen({ navigation, route }: any) {
                 )}
 
                 {/* Pre-Ride Route Summary Card */}
-                {rideStatus === 'WAITING' && destination && (
+                {uiExpanded && rideStatus === 'WAITING' && destination && (
                     <View style={[styles.routeSummaryCard, { bottom: (isHost ? 100 : 100) + Math.max(0, insets.bottom) }]}>
                         {(() => {
                             const activeDest = (destination.alternatives && destination.alternatives.length > selectedRouteIndex)
@@ -1244,25 +1452,28 @@ export default function MapScreen({ navigation, route }: any) {
                             return (
                                 <View>
                                     {/* Route Tabs */}
-                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 }}>
+                                    <View style={styles.routeTabsRow}>
                                         {['Fastest', 'Scenic', 'Ghat-Free'].map((label, idx) => (
                                             <TouchableOpacity
                                                 key={label}
-                                                style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderBottomWidth: 3, borderBottomColor: selectedRouteIndex === idx ? colors.primary : 'transparent' }}
+                                                style={[
+                                                    styles.routeTabBtn,
+                                                    selectedRouteIndex === idx ? styles.routeTabBtnActive : null
+                                                ]}
                                                 onPress={() => setSelectedRouteIndex(idx)}
                                             >
-                                                <Text style={{ fontWeight: 'bold', color: selectedRouteIndex === idx ? colors.primary : colors.textSecondary, fontSize: 13 }}>{label}</Text>
+                                                <Text style={[styles.routeTabText, { color: selectedRouteIndex === idx ? colors.primary : colors.textSecondary }]}>{label}</Text>
                                             </TouchableOpacity>
                                         ))}
                                     </View>
 
-                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                                    <View style={styles.summaryHeaderRow}>
                                         <Text style={styles.summaryTitle}>Route Context</Text>
-                                        <View style={{ flexDirection: 'row', gap: 6 }}>
-                                            <View style={{ backgroundColor: safetyScore > 85 ? '#E8F5E9' : '#FFF8E1', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
+                                        <View style={styles.summaryChipRow}>
+                                            <View style={[styles.summaryChip, { backgroundColor: safetyScore > 85 ? '#E8F5E9' : '#FFF8E1' }]}>
                                                 <Text style={{ color: safetyScore > 85 ? '#2E7D32' : '#F57F17', fontSize: 10, fontWeight: 'bold' }}>Safety Score: {safetyScore}/100</Text>
                                             </View>
-                                            <View style={{ backgroundColor: diffColors[diff].bg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
+                                            <View style={[styles.summaryChip, { backgroundColor: diffColors[diff].bg }]}>
                                                 <Text style={{ color: diffColors[diff].text, fontSize: 10, fontWeight: 'bold' }}>{diff} Difficulty</Text>
                                             </View>
                                         </View>
@@ -1298,43 +1509,36 @@ export default function MapScreen({ navigation, route }: any) {
 
                 {/* Host Control: Start Ride */}
                 {isHost && rideCode && rideStatus === 'WAITING' && (
-                    <Animated.View style={{ position: 'absolute', bottom: Math.max(30, insets.bottom + 20), alignSelf: 'center', zIndex: 120, width: '85%', flexDirection: 'row', gap: 10, transform: [{ scale: pulseAnim }] }}>
+                    <Animated.View style={[styles.hostActionRow, { bottom: Math.max(30, insets.bottom + 20), transform: [{ scale: pulseAnim }] }]}>
                         <TouchableOpacity
-                            style={[styles.startBtn, { flex: 1, padding: 15, backgroundColor: scheduledTime ? colors.surfaceVariant : colors.primary }]}
-                            onPress={async () => {
-                                if (rideId) {
-                                    // If scheduled, it shouldn't actually start instantly, but we'll mock overriding it for demo
-                                    if (scheduledTime) {
-                                        setScheduledTime(null); // Clear schedule on override
-                                    }
-                                    await updateRideStatus(rideId, 'IN_PROGRESS');
-                                }
-                            }}
+                            style={[styles.startBtn, styles.startBtnCompact, { flex: 1, backgroundColor: scheduledTime ? colors.surfaceVariant : colors.primary }]}
+                            onPress={handleStartRide}
+                            disabled={startingRide}
                         >
                             <Text style={[styles.startBtnText, { color: scheduledTime ? colors.text : colors.background, fontSize: 16 }]}>
-                                {scheduledTime ? `🚀 START NOW ` : `🚀 START RIDE`}
+                                {startingRide ? 'STARTING...' : (scheduledTime ? 'START NOW' : 'START RIDE')}
                             </Text>
                             {scheduledTime && (
-                                <Text style={{ fontSize: 11, color: colors.textSecondary, fontWeight: 'bold' }}>
+                                <Text style={styles.startSubText}>
                                     Scheduled: {scheduledTime}
                                 </Text>
                             )}
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={[styles.addStopBtn, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }]}
+                            style={[styles.addStopBtn, styles.secondaryRoundBtn, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }]}
                             onPress={() => setShowScheduleModal(true)}
                         >
                             <Calendar size={24} color={colors.text} />
-                            <Text style={{ color: colors.text, fontWeight: 'bold', fontSize: 10, marginTop: -2 }}>LATER</Text>
+                            <Text style={[styles.actionMiniText, { color: colors.text }]}>LATER</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={styles.addStopBtn}
+                            style={[styles.addStopBtn, styles.limeRoundBtn]}
                             onPress={handleAddStop}
                         >
                             <Plus size={24} color="#FFF" />
-                            <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 10, marginTop: -2 }}>STOP</Text>
+                            <Text style={styles.actionMiniText}>STOP</Text>
                         </TouchableOpacity>
                     </Animated.View>
                 )}
@@ -1349,7 +1553,7 @@ export default function MapScreen({ navigation, route }: any) {
                 )}
 
                 {/* Quick Status Panel */}
-                {rideCode && (
+                {uiExpanded && rideCode && (
                     <View style={{ position: 'absolute', right: 10, bottom: 150 }}>
                         <QuickStatusPanel
                             onUpdateStatus={handleStatusUpdate}
@@ -1380,6 +1584,13 @@ export default function MapScreen({ navigation, route }: any) {
                         </View>
                     </View>
                 </Modal>
+
+                <TermsModal
+                    visible={showRideTermsModal}
+                    onClose={() => setShowRideTermsModal(false)}
+                    onAccept={handleAcceptRideTerms}
+                    acceptLabel="ACCEPT & START"
+                />
 
                 {/* Weather Forecast Modal */}
                 <Modal visible={showWeatherModal} transparent animationType="slide" onRequestClose={() => setShowWeatherModal(false)}>
@@ -1595,8 +1806,31 @@ const createStyles = (colors: any) => StyleSheet.create({
         shadowOpacity: 0.26,
         shadowRadius: 10,
     },
+    hostActionRow: {
+        position: 'absolute',
+        alignSelf: 'center',
+        zIndex: 120,
+        width: '85%',
+        flexDirection: 'row',
+        gap: 10,
+        alignItems: 'stretch'
+    },
+    startBtnCompact: {
+        paddingVertical: 14,
+        paddingHorizontal: 14,
+        justifyContent: 'center'
+    },
     startBtnText: { color: colors.background, fontSize: 18, fontWeight: '900', letterSpacing: 1 },
+    startSubText: { fontSize: 11, color: colors.textSecondary, fontWeight: '700', marginTop: 2 },
     addStopBtn: { backgroundColor: '#34A853', width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', elevation: 5 },
+    secondaryRoundBtn: {
+        borderWidth: 1,
+        borderColor: colors.border
+    },
+    limeRoundBtn: {
+        backgroundColor: '#B7F500'
+    },
+    actionMiniText: { color: '#0E1218', fontWeight: '800', fontSize: 10, marginTop: -2, letterSpacing: 0.3 },
     waitingBadge: { alignItems: 'center', padding: 20 },
     waitingBox: {
         position: 'absolute',
@@ -1654,6 +1888,21 @@ const createStyles = (colors: any) => StyleSheet.create({
         borderWidth: 1,
         borderColor: colors.border,
     },
+    routeTabsRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14, gap: 4 },
+    routeTabBtn: {
+        flex: 1,
+        alignItems: 'center',
+        paddingVertical: 8,
+        borderBottomWidth: 2,
+        borderBottomColor: 'transparent'
+    },
+    routeTabBtnActive: {
+        borderBottomColor: '#B7F500'
+    },
+    routeTabText: { fontWeight: '800', fontSize: 13 },
+    summaryHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    summaryChipRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+    summaryChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 },
     summaryTitle: { color: colors.text, fontSize: 16, fontWeight: '900' },
     summaryGrid: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     summaryItem: { alignItems: 'center' },

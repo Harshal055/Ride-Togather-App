@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Switch, ScrollView, Modal, TextInput, ActivityIndicator, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, Bell, Navigation, Battery, Shield, Share2, LogOut, Moon, Sun, User, Trash2, Lock, AlertTriangle, ChevronRight, Clock } from 'lucide-react-native';
 import * as Notifications from 'expo-notifications';
@@ -23,9 +24,11 @@ type Props = {
     navigation: NativeStackNavigationProp<any>;
 };
 
+const CRASH_DETECTION_PREF_KEY = '@safety_crash_detection_enabled';
+
 export default function Settings({ navigation }: Props) {
     const insets = useSafeAreaInsets();
-    const { logout, deleteAccount, isSuperAdmin } = useAuth();
+    const { user, logout, deleteAccount, cancelAccountDeletion, isSuperAdmin } = useAuth();
     const { theme, toggleTheme, colors } = useTheme();
     const { expoPushToken, requestPermissions } = useNotifications();
     
@@ -37,11 +40,16 @@ export default function Settings({ navigation }: Props) {
     // Delete Account Modal State
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [deletePassword, setDeletePassword] = useState('');
+    const [deleteConfirmText, setDeleteConfirmText] = useState('');
     const [deleting, setDeleting] = useState(false);
     const [superAdminTarget, setSuperAdminTarget] = useState('');
     const [promoting, setPromoting] = useState(false);
 
-    const styles = React.useMemo(() => createStyles(colors), [colors]);
+    const styles = React.useMemo(() => createStyles(colors, theme), [colors, theme]);
+    const pendingDeletion = user?.accountDeletion?.status === 'pending' ? user.accountDeletion : null;
+    const pendingDeletionHours = pendingDeletion?.effectiveAt
+        ? Math.max(0, Math.ceil((new Date(pendingDeletion.effectiveAt).getTime() - Date.now()) / (60 * 60 * 1000)))
+        : 0;
 
     useEffect(() => {
         let mounted = true;
@@ -52,6 +60,11 @@ export default function Settings({ navigation }: Props) {
 
                 const enabled = await isBackgroundLocationTrackingEnabled();
                 if (mounted) setLocEnabled(enabled);
+
+                const crashPref = await AsyncStorage.getItem(CRASH_DETECTION_PREF_KEY);
+                if (mounted && crashPref !== null) {
+                    setCrashDet(crashPref === 'true');
+                }
             } catch {
                 if (mounted) setLocEnabled(false);
             }
@@ -61,20 +74,46 @@ export default function Settings({ navigation }: Props) {
         };
     }, []);
 
+    const handleCrashDetectionToggle = async () => {
+        const nextValue = !crashDet;
+        setCrashDet(nextValue);
+        try {
+            await AsyncStorage.setItem(CRASH_DETECTION_PREF_KEY, String(nextValue));
+        } catch {
+            Alert.alert('Setting Error', 'Could not save crash detection preference.');
+        }
+    };
+
     const handleDeleteAccount = async () => {
         if (!deletePassword.trim()) {
             Alert.alert('Password Required', 'Please enter your password to confirm deletion.');
             return;
         }
+        if (deleteConfirmText.trim().toUpperCase() !== 'DELETE MY ACCOUNT') {
+            Alert.alert('Confirmation Required', 'Type "DELETE MY ACCOUNT" exactly to continue.');
+            return;
+        }
         
         setDeleting(true);
         try {
-            await deleteAccount(deletePassword);
+            await deleteAccount(deletePassword, deleteConfirmText);
             setShowDeleteModal(false);
+            setDeletePassword('');
+            setDeleteConfirmText('');
+            Alert.alert('Deletion Scheduled', 'Your account is scheduled for deletion in 24 hours. You can cancel it before the deadline by logging in and using Settings.');
         } catch (error: any) {
             Alert.alert('Deletion Failed', error.message);
         } finally {
             setDeleting(false);
+        }
+    };
+
+    const handleCancelDeletion = async () => {
+        try {
+            await cancelAccountDeletion();
+            Alert.alert('Deletion Cancelled', 'Your account deletion request has been cancelled.');
+        } catch (error: any) {
+            Alert.alert('Cancel Failed', error?.message || 'Could not cancel deletion request.');
         }
     };
 
@@ -222,9 +261,9 @@ export default function Settings({ navigation }: Props) {
             {/* Hero Background */}
             <View style={styles.heroContainer}>
                 <LinearGradient
-                    colors={theme === 'dark' 
-                        ? [colors.primary + '80', colors.background] 
-                        : [colors.primary, colors.background]}
+                    colors={theme === 'dark'
+                        ? ['#3B2A4A', '#1E1A26']
+                        : ['#F3E8FF', '#FDFCF8']}
                     style={StyleSheet.absoluteFill}
                     start={{x: 0.5, y: 0}}
                     end={{x: 0.5, y: 1}}
@@ -330,7 +369,7 @@ export default function Settings({ navigation }: Props) {
                                     disabled={promoting}
                                     style={{ backgroundColor: colors.primary, paddingHorizontal: 16, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', opacity: promoting ? 0.7 : 1 }}
                                 >
-                                    <Text style={{ color: '#000', fontWeight: '900' }}>{promoting ? 'Promoting...' : 'Make Super'}</Text>
+                                    <Text style={{ color: theme === 'dark' ? '#111827' : '#000', fontWeight: '900' }}>{promoting ? 'Promoting...' : 'Make Super'}</Text>
                                 </Pressable>
                             </View>
                         </View>
@@ -345,7 +384,7 @@ export default function Settings({ navigation }: Props) {
                         title="Crash Detection" 
                         sub="Auto-alert active"
                         value={crashDet}
-                        onToggle={() => setCrashDet(prev => !prev)}
+                        onToggle={handleCrashDetectionToggle}
                         color="#EF4444" 
                     />
                     <View style={styles.divider} />
@@ -361,6 +400,23 @@ export default function Settings({ navigation }: Props) {
                 
                 {/* Danger Zone */}
                 <Text style={[styles.sectionTitle, { color: '#FF4444' }]}>DANGER ZONE</Text>
+                {pendingDeletion && (
+                    <View style={[styles.card, { borderColor: '#FF8A8044', marginBottom: 12 }]}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                            <AlertTriangle size={18} color="#FF6B6B" />
+                            <Text style={[styles.rowTitle, { color: '#FF6B6B' }]}>Deletion Pending</Text>
+                        </View>
+                        <Text style={styles.rowSub}>
+                            Your account will be deleted in about {pendingDeletionHours} hour(s). You can cancel before 24 hours.
+                        </Text>
+                        <Pressable
+                            onPress={handleCancelDeletion}
+                            style={{ marginTop: 12, backgroundColor: '#1E9E5A', borderRadius: 12, paddingVertical: 10, alignItems: 'center' }}
+                        >
+                            <Text style={{ color: '#FFF', fontWeight: '800' }}>CANCEL DELETION</Text>
+                        </Pressable>
+                    </View>
+                )}
                 <View style={[styles.card, { borderColor: '#FF444440' }]}>
                     <Pressable style={styles.linkRow} onPress={() => setShowDeleteModal(true)}>
                         <View style={[styles.iconBox, { backgroundColor: '#FF444420' }]}>
@@ -400,7 +456,7 @@ export default function Settings({ navigation }: Props) {
                         
                         <Text style={styles.modalTitle}>Delete Account?</Text>
                         <Text style={styles.modalSubtitle}>
-                            This action is permanent and cannot be undone. All your data will be wiped.
+                            Your account will be scheduled for deletion after 24 hours. You can cancel within that window.
                         </Text>
                         
                         <Text style={styles.modalLabel}>ENTER PASSWORD</Text>
@@ -416,11 +472,24 @@ export default function Settings({ navigation }: Props) {
                                 autoCapitalize="none"
                             />
                         </View>
+
+                        <Text style={styles.modalLabel}>TYPE "DELETE MY ACCOUNT"</Text>
+                        <View style={styles.modalInputContainer}>
+                            <AlertTriangle size={18} color={colors.textSecondary} />
+                            <TextInput
+                                style={styles.modalInput}
+                                value={deleteConfirmText}
+                                onChangeText={setDeleteConfirmText}
+                                placeholder='DELETE MY ACCOUNT'
+                                placeholderTextColor={colors.textSecondary}
+                                autoCapitalize="characters"
+                            />
+                        </View>
                         
                         <View style={styles.modalButtons}>
                             <Pressable 
                                 style={styles.cancelBtn} 
-                                onPress={() => { setShowDeleteModal(false); setDeletePassword(''); }}
+                                onPress={() => { setShowDeleteModal(false); setDeletePassword(''); setDeleteConfirmText(''); }}
                             >
                                 <Text style={styles.cancelBtnText}>CANCEL</Text>
                             </Pressable>
@@ -443,53 +512,82 @@ export default function Settings({ navigation }: Props) {
     );
 }
 
-const createStyles = (colors: any) => StyleSheet.create({
-    container: { flex: 1, backgroundColor: colors.background },
+const createStyles = (colors: any, theme: 'light' | 'dark') => {
+    const isDark = theme === 'dark';
+    const pearl = {
+        bg: isDark ? '#12101A' : '#FDFCF8',
+        card: isDark ? '#1A1624' : '#FFFDFA',
+        border: isDark ? '#3B2A4A' : '#E9D5FF',
+        title: isDark ? '#E9D5FF' : '#4C1D95',
+        section: isDark ? '#C4B5FD' : '#6D28D9',
+        text: isDark ? '#F5F3FF' : '#2E1065',
+        sub: isDark ? '#A1A1AA' : '#6B7280',
+        backBtn: isDark ? 'rgba(26,22,36,0.92)' : 'rgba(255,255,255,0.88)',
+        backBtnBorder: isDark ? '#4C1D95' : '#DDD6FE',
+        divider: isDark ? '#3B2A4A' : '#E9D5FF',
+        inputBg: isDark ? '#151A21' : '#FFFFFF',
+        cancelBg: isDark ? '#2A2438' : '#F3F4F6',
+        heroStart: isDark ? '#3B2A4A' : '#F3E8FF',
+        heroEnd: isDark ? '#1E1A26' : '#FDFCF8',
+    };
+
+    return StyleSheet.create({
+    container: { flex: 1, backgroundColor: pearl.bg },
     
     heroContainer: { height: 250, width: '100%', position: 'absolute', top: 0 },
     headerActions: { position: 'absolute', top: 0, left: 20, right: 20, zIndex: 100 },
-    iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.2)', alignItems: 'center', justifyContent: 'center' },
+    iconBtn: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        backgroundColor: pearl.backBtn,
+        borderWidth: 1,
+        borderColor: pearl.backBtnBorder,
+        alignItems: 'center',
+        justifyContent: 'center'
+    },
     
     titleContainer: { paddingHorizontal: 20, marginBottom: 20 },
-    headerTitle: { fontSize: 36, fontWeight: '900', color: colors.text, letterSpacing: -1 },
+    headerTitle: { fontSize: 36, fontWeight: '900', color: pearl.title, letterSpacing: -1 },
 
-    sectionTitle: { fontSize: 12, fontWeight: '800', color: colors.textSecondary, letterSpacing: 1, marginBottom: 12, marginLeft: 24, marginTop: 24, textTransform: 'uppercase' },
+    sectionTitle: { fontSize: 12, fontWeight: '800', color: pearl.section, letterSpacing: 1, marginBottom: 12, marginLeft: 24, marginTop: 24, textTransform: 'uppercase' },
     
     card: {
         marginHorizontal: 16,
-        backgroundColor: colors.surface,
+        backgroundColor: pearl.card,
         borderRadius: 24,
         padding: 16,
         borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.05)',
-        shadowColor: "#000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 5
+        borderColor: pearl.border,
+        shadowColor: "#7C3AED", shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 12, elevation: 5
     },
     
     row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 },
-    iconBox: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 16 },
+    iconBox: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 16, borderWidth: 1, borderColor: pearl.border },
     textCol: { flex: 1, gap: 2 },
-    rowTitle: { color: colors.text, fontSize: 16, fontWeight: '700' },
-    rowSub: { color: colors.textSecondary, fontSize: 12, fontWeight: '500' },
+    rowTitle: { color: pearl.text, fontSize: 16, fontWeight: '700' },
+    rowSub: { color: pearl.sub, fontSize: 12, fontWeight: '500' },
     
     linkRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
-    linkText: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '700' },
+    linkText: { flex: 1, color: pearl.text, fontSize: 16, fontWeight: '700' },
     
-    divider: { height: 1, backgroundColor: colors.border, marginVertical: 8, marginLeft: 56 }, // Indented divider
+    divider: { height: 1, backgroundColor: pearl.divider, marginVertical: 8, marginLeft: 56 }, // Indented divider
     
-    version: { textAlign: 'center', color: colors.textSecondary, marginTop: 40, fontSize: 12, fontWeight: '600', opacity: 0.5 },
+    version: { textAlign: 'center', color: pearl.sub, marginTop: 40, fontSize: 12, fontWeight: '600', opacity: 0.7 },
 
     // Modal
     modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', padding: 24 },
-    modalContent: { backgroundColor: colors.surface, borderRadius: 32, padding: 32, width: '100%', borderWidth: 1, borderColor: '#FF444440' },
+    modalContent: { backgroundColor: pearl.card, borderRadius: 32, padding: 32, width: '100%', borderWidth: 1, borderColor: '#FF444440' },
     modalIconContainer: { alignItems: 'center', marginBottom: 24 },
     modalTitle: { fontSize: 24, fontWeight: '900', color: '#FF4444', textAlign: 'center', marginBottom: 12 },
-    modalSubtitle: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', lineHeight: 22, marginBottom: 32 },
-    modalLabel: { fontSize: 10, fontWeight: '800', color: colors.textSecondary, letterSpacing: 1.5, marginBottom: 12 },
-    modalInputContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.background, borderRadius: 16, height: 56, paddingHorizontal: 16, gap: 12, borderWidth: 1, borderColor: colors.border, marginBottom: 32 },
-    modalInput: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '600' },
+    modalSubtitle: { fontSize: 14, color: pearl.sub, textAlign: 'center', lineHeight: 22, marginBottom: 32 },
+    modalLabel: { fontSize: 10, fontWeight: '800', color: pearl.sub, letterSpacing: 1.5, marginBottom: 12 },
+    modalInputContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: pearl.inputBg, borderRadius: 16, height: 56, paddingHorizontal: 16, gap: 12, borderWidth: 1, borderColor: pearl.border, marginBottom: 32 },
+    modalInput: { flex: 1, color: pearl.text, fontSize: 16, fontWeight: '600' },
     modalButtons: { flexDirection: 'row', gap: 16 },
-    cancelBtn: { flex: 1, height: 56, borderRadius: 16, backgroundColor: colors.surfaceVariant, alignItems: 'center', justifyContent: 'center' },
-    cancelBtnText: { color: colors.text, fontWeight: '800', fontSize: 14 },
+    cancelBtn: { flex: 1, height: 56, borderRadius: 16, backgroundColor: pearl.cancelBg, alignItems: 'center', justifyContent: 'center' },
+    cancelBtnText: { color: pearl.text, fontWeight: '800', fontSize: 14 },
     deleteBtn: { flex: 1, height: 56, borderRadius: 16, backgroundColor: '#FF4444', alignItems: 'center', justifyContent: 'center' },
     deleteBtnText: { color: '#FFF', fontWeight: '900', fontSize: 14, letterSpacing: 1 }
 });
+};

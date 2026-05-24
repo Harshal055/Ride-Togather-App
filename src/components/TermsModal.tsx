@@ -8,9 +8,11 @@ import { LinearGradient } from 'expo-linear-gradient';
 interface TermsModalProps {
     visible: boolean;
     onClose: () => void;
+    onAccept?: () => void;
+    acceptLabel?: string;
 }
 
-export const TermsModal = ({ visible, onClose }: TermsModalProps) => {
+export const TermsModal = ({ visible, onClose, onAccept, acceptLabel }: TermsModalProps) => {
     const { colors, theme } = useTheme();
     const insets = useSafeAreaInsets();
     
@@ -86,14 +88,17 @@ export const TermsModal = ({ visible, onClose }: TermsModalProps) => {
 
                     {/* Footer Button */}
                     <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-                        <Pressable style={styles.acceptBtn} onPress={onClose}>
+                        <Pressable style={styles.acceptBtn} onPress={() => {
+                            if (onAccept) onAccept();
+                            else onClose();
+                        }}>
                             <LinearGradient
                                 colors={[colors.primary, '#A3E635']}
                                 style={StyleSheet.absoluteFill}
                                 start={{ x: 0, y: 0 }}
                                 end={{ x: 1, y: 1 }}
                             />
-                            <Text style={styles.acceptBtnText}>I UNDERSTAND</Text>
+                            <Text style={styles.acceptBtnText}>{acceptLabel || 'I UNDERSTAND'}</Text>
                         </Pressable>
                     </View>
                 </View>

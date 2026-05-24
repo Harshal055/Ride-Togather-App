@@ -115,7 +115,11 @@ export default function SignUp({ navigation }: SignUpProps) {
     if (!usernameAvailable) return Alert.alert("Unavailable", "Please choose a different username");
     if (!email.includes('@')) return Alert.alert("Invalid", "Enter a valid email address");
     if (password.length < 6) return Alert.alert("Weak Password", "Password must be at least 6 characters");
-    if (!termsAccepted) return Alert.alert("Terms Required", "Please accept the Terms & Conditions to create an account.");
+    if (!termsAccepted) {
+      Alert.alert("Terms Required", "Please review and accept the Terms & Conditions to create an account.");
+      setShowTerms(true);
+      return;
+    }
 
     try {
       // Use username as the initial display name
@@ -327,6 +331,11 @@ export default function SignUp({ navigation }: SignUpProps) {
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <TermsModal
+        visible={showTerms}
+        onClose={() => setShowTerms(false)}
+      />
     </View>
   );
 }

@@ -11,25 +11,30 @@ let lastTriggerTime = 0;
 let spikeStartTime: number | null = null;
 let currentOnCrash: (() => void) | null = null;
 let sosHapticsInterval: NodeJS.Timeout | null = null;
+let latestSpeedKmh = 0;
+let recentPeakSpeedKmh = 0;
+let recentPeakTs = 0;
 
 // Siren Sound
 const SIREN_URI = 'https://www.soundjay.com/transportation/sounds/police-siren-1.mp3';
 
-const CRASH_G_THRESHOLD = 5.0;      // minimum G-force
-const CRASH_WINDOW_MS = 150;         // must sustain spike for 150ms
+const CRASH_G_THRESHOLD = 2.3;       // linear acceleration in g (|totalG - 1|)
+const CRASH_WINDOW_MS = 120;         // must sustain spike briefly
 const COOLDOWN_MS = 30000;           // 30s cooldown to prevent re-triggers
 
-const onAccelerometerData = (data: any, currentSpeedKmh: number) => {
-    const gForce = Math.sqrt(data.x ** 2 + data.y ** 2 + data.z ** 2);
+const onAccelerometerData = (data: any) => {
+    const totalG = Math.sqrt(data.x ** 2 + data.y ** 2 + data.z ** 2);
+    const linearG = Math.abs(totalG - 1); // remove baseline gravity component
     const now = Date.now();
 
     if (now - lastTriggerTime < COOLDOWN_MS) return;
 
-    if (gForce > CRASH_G_THRESHOLD) {
+    if (linearG > CRASH_G_THRESHOLD) {
         if (!spikeStartTime) spikeStartTime = now;
 
         if (now - spikeStartTime >= CRASH_WINDOW_MS) {
-            if (currentSpeedKmh < 10) { // Rider must have slowed down/stopped
+            // Only auto-trigger if rider had meaningful movement recently.
+            if (recentPeakSpeedKmh >= 12 || latestSpeedKmh >= 12) {
                 if (currentOnCrash) currentOnCrash();
                 lastTriggerTime = now;
                 spikeStartTime = null;
@@ -42,14 +47,21 @@ const onAccelerometerData = (data: any, currentSpeedKmh: number) => {
 
 export const updateAccelMonitoring = (speedKmh: number, onCrashDetected?: () => void) => {
     if (onCrashDetected) currentOnCrash = onCrashDetected;
+    latestSpeedKmh = speedKmh;
+
+    const now = Date.now();
+    if (now - recentPeakTs > 3000) {
+        recentPeakSpeedKmh = speedKmh;
+    } else {
+        recentPeakSpeedKmh = Math.max(recentPeakSpeedKmh, speedKmh);
+    }
+    recentPeakTs = now;
 
     const isMoving = speedKmh > 5;
 
     if (isMoving && !subscription) {
         Accelerometer.setUpdateInterval(100);
-        subscription = Accelerometer.addListener(data => {
-            onAccelerometerData(data, speedKmh);
-        });
+        subscription = Accelerometer.addListener(onAccelerometerData);
     } else if (!isMoving && subscription) {
         subscription.remove();
         subscription = null;
@@ -63,6 +75,10 @@ export const stopCrashDetection = () => {
         subscription = null;
     }
     currentOnCrash = null;
+    latestSpeedKmh = 0;
+    recentPeakSpeedKmh = 0;
+    recentPeakTs = 0;
+    spikeStartTime = null;
 };
 
 // State to track if we've already alerted for low battery this session

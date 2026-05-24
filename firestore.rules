@@ -37,18 +37,19 @@ service cloud.firestore {
 
     match /settings/{settingId} {
        allow read: if isAuthenticated();
-       allow write: if false; // Only allow write from Admin SDK/backend
+       allow write: if isSuperAdmin();
     }
 
-    // NOTIFICATIONS (For Admin Console)
+    // NOTIFICATIONS
     match /notifications/{notificationId} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
     }
 
-    // GLOBAL ALERTS (Root Collection for SOS/System Alerts)
+    // GLOBAL ALERTS
     match /alerts/{alertId} {
       allow read: if isAuthenticated();
-      allow write: if false; // Only allow write from Admin SDK/backend
+      allow write: if isSuperAdmin();
     }
 
     // UPDATED USERS RULE

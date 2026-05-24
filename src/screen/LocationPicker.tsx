@@ -31,7 +31,8 @@ export default function LocationPicker({ navigation, route }: any) {
 
     const styles = useMemo(() => createStyles(colors), [colors]);
 
-    const customMapStyle = theme === 'dark' ? darkMapStyle : [];
+    const customMapStyle = theme === 'dark' ? darkMapStyle : undefined;
+    const mapThemeKey = theme === 'dark' ? 'dark' : 'light';
 
     const buildAddressFromGeocode = (geo: any) => {
         if (!geo) return 'Pinned location';
@@ -239,10 +240,11 @@ export default function LocationPicker({ navigation, route }: any) {
     return (
         <View style={styles.container}>
             <MapView
+                key={mapThemeKey}
                 ref={mapRef}
                 style={styles.map}
                 provider={PROVIDER_GOOGLE}
-                customMapStyle={customMapStyle}
+                customMapStyle={customMapStyle as any}
                 initialRegion={region}
                 onRegionChangeComplete={onRegionChangeComplete}
                 showsUserLocation={true}

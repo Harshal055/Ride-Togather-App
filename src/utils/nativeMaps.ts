@@ -30,10 +30,11 @@ if (Platform.OS === 'web' || !hasValidMapsKey) {
     PROVIDER_GOOGLE = 'google';
 } else {
     // --------------- Native ---------------- //
-    MapView = require('react-native-maps/src/MapView').default;
-    Marker = require('react-native-maps/src/MapMarker').default;
-    Polyline = require('react-native-maps/src/MapPolyline').default;
-    PROVIDER_GOOGLE = require('react-native-maps/src/ProviderConstants').PROVIDER_GOOGLE;
+    const RNMaps = require('react-native-maps');
+    MapView = RNMaps.default;
+    Marker = RNMaps.Marker;
+    Polyline = RNMaps.Polyline;
+    PROVIDER_GOOGLE = RNMaps.PROVIDER_GOOGLE;
 }
 
 export type { Region } from 'react-native-maps';

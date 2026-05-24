@@ -26,6 +26,30 @@ export default function RideHistory({ navigation }: Props) {
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
 
+    const normalizeLegacyRide = (ride: Ride): Ride => ({
+        ...ride,
+        participants: Array.isArray(ride.participants) ? ride.participants : [],
+        performance: ride.performance || {
+            final_rank_tier: 'NONE',
+            final_rank_points: 0,
+            time_saved_sec: 0,
+            actual_time_sec: 0,
+            target_time_sec: 0,
+            per_km_splits: []
+        }
+    });
+
+    const getSortTimeMs = (ride: Ride) => {
+        const perfUpdatedAt: any = ride?.performance?.updated_at;
+        if (perfUpdatedAt?.toMillis) return perfUpdatedAt.toMillis();
+        if (typeof perfUpdatedAt === 'string') return new Date(perfUpdatedAt).getTime() || 0;
+
+        const createdAt: any = ride?.createdAt;
+        if (createdAt?.toMillis) return createdAt.toMillis();
+        if (typeof createdAt === 'string') return new Date(createdAt).getTime() || 0;
+        return 0;
+    };
+
     const fetchRides = async (isLoadMore = false) => {
         if (!user || (!isLoadMore && !loading && !refreshing && rides.length > 0)) return; // prevent unnecessary initial fetches
         if (isLoadMore && (!hasMore || loadingMore)) return;
@@ -36,9 +60,16 @@ export default function RideHistory({ navigation }: Props) {
             const { rides: newRides, lastDoc: newDoc } = await getRideHistory(user.id, isLoadMore ? lastDoc : null);
 
             if (isLoadMore) {
-                setRides(prev => [...prev, ...newRides]);
+                setRides(prev => {
+                    const merged = [...prev, ...newRides].map(normalizeLegacyRide);
+                    const deduped = Array.from(new Map(merged.map((r) => [r.id, r])).values());
+                    deduped.sort((a, b) => getSortTimeMs(b) - getSortTimeMs(a));
+                    return deduped;
+                });
             } else {
-                setRides(newRides);
+                const normalized = newRides.map(normalizeLegacyRide);
+                normalized.sort((a, b) => getSortTimeMs(b) - getSortTimeMs(a));
+                setRides(normalized);
             }
 
             setLastDoc(newDoc);
@@ -79,7 +110,7 @@ export default function RideHistory({ navigation }: Props) {
 
                 <View style={styles.cardRow}>
                     <Users size={16} color={colors.textSecondary} />
-                    <Text style={styles.cardText}>{item.participants.length} Riders</Text>
+                    <Text style={styles.cardText}>{item.participants?.length || 0} Riders</Text>
                 </View>
 
                 <Text style={styles.codeText}>Code: {item.code}</Text>
