@@ -30,6 +30,28 @@ let currentInterval = TRACKING_INTERVALS.MOVING_NORMAL;
 let currentAccuracy = Location.Accuracy.High;
 let lastSpeed = 0;
 
+// Battery cache — avoid calling native API every GPS tick
+let cachedBatteryLevel: number = 1.0;
+let cachedBatteryIsCharging: boolean = false;
+let lastBatteryFetchMs: number = 0;
+const BATTERY_CACHE_TTL_MS = 60000; // refresh every 60 seconds
+
+const getCachedBatteryInfo = async (): Promise<{ level: number; isCharging: boolean }> => {
+    const now = Date.now();
+    if (now - lastBatteryFetchMs > BATTERY_CACHE_TTL_MS) {
+        try {
+            const level = await Battery.getBatteryLevelAsync();
+            const state = await Battery.getBatteryStateAsync();
+            cachedBatteryLevel = level;
+            cachedBatteryIsCharging = state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
+            lastBatteryFetchMs = now;
+        } catch {
+            // Keep previous cached value on error
+        }
+    }
+    return { level: cachedBatteryLevel, isCharging: cachedBatteryIsCharging };
+};
+
 /**
  * Request foreground location permissions
  */
@@ -176,7 +198,7 @@ export const watchPosition = async (
             {
                 accuracy: accuracy,
                 timeInterval: interval,
-                distanceInterval: interval === TRACKING_INTERVALS.STATIONARY ? 50 : 10,
+                distanceInterval: interval === TRACKING_INTERVALS.STATIONARY ? 50 : 0,
             },
             async (location) => {
                 // Ignore wildly inaccurate points (>30m) or impossible speeds (>150m/s or ~540km/h) unless it's our first point
@@ -188,10 +210,8 @@ export const watchPosition = async (
                     return;
                 }
 
-                // Fetch Battery Check
-                const level = await Battery.getBatteryLevelAsync();
-                const state = await Battery.getBatteryStateAsync();
-                const isCharging = state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
+                // Fetch Battery — cached, refreshes every 60s to avoid native call per GPS tick
+                const { level, isCharging } = await getCachedBatteryInfo();
 
                 // Safety Check (Low Battery) - Async, don't await blocking
                 if (options?.rideId && options?.userId) {
@@ -286,7 +306,7 @@ export const startBackgroundLocationTracking = async () => {
     await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
         accuracy: Location.Accuracy.High,
         timeInterval: TRACKING_INTERVALS.MOVING_NORMAL,
-        distanceInterval: 10,
+        distanceInterval: 0,
         showsBackgroundLocationIndicator: true,
         pausesUpdatesAutomatically: false,
         foregroundService: {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, TextInput, Pressable, FlatList, KeyboardAvoidingView, Platform, Image, LayoutAnimation, UIManager, Animated, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Send, ArrowLeft, User, MoreVertical, MapPin, ChevronDown, X } from 'lucide-react-native';
@@ -41,7 +41,10 @@ export default function RideChat({ navigation, route }: Props) {
     const { rideCode, rideId } = route.params || {}; 
     const [messages, setMessages] = useState<Message[]>([]);
     const [inputText, setInputText] = useState("");
-    const [typingUsers, setTypingUsers] = useState<string[]>([]);
+    const [typingUsersWithTime, setTypingUsersWithTime] = useState<{userId: string, userName: string, timestamp: number}[]>([]);
+    const typingUsers = useMemo(() => {
+        return [...new Set(typingUsersWithTime.map(t => t.userName))];
+    }, [typingUsersWithTime]);
     const [replyingTo, setReplyingTo] = useState<Message | null>(null);
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
@@ -54,6 +57,27 @@ export default function RideChat({ navigation, route }: Props) {
     const [rideName, setRideName] = useState("Group Chat");
     const [participantCount, setParticipantCount] = useState(0);
     const [participants, setParticipants] = useState<any[]>([]);
+
+    const messagesLengthRef = useRef(0);
+
+    useEffect(() => {
+        messagesLengthRef.current = messages.length;
+    }, [messages]);
+
+    // Active client-side pruning of typing status every 1 second
+    useEffect(() => {
+        const interval = setInterval(() => {
+            const now = Date.now();
+            setTypingUsersWithTime(prev => {
+                const filtered = prev.filter(t => (now - t.timestamp) < 5000);
+                if (filtered.length !== prev.length) {
+                    return filtered;
+                }
+                return prev;
+            });
+        }, 1000);
+        return () => clearInterval(interval);
+    }, []);
 
     useEffect(() => {
         if (!rideId) return;
@@ -83,25 +107,33 @@ export default function RideChat({ navigation, route }: Props) {
                     ...doc.data()
                 })) as Message[];
 
-                const hadMore = newMessages.length > messages.length;
+                const hadMore = newMessages.length > messagesLengthRef.current;
+                const addedCount = newMessages.length - messagesLengthRef.current;
                 setMessages(newMessages);
                 if (isAtBottomRef.current) {
                     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 50);
                 } else if (hadMore) {
-                    setUnreadCount(prev => prev + (newMessages.length - messages.length));
+                    setUnreadCount(prev => prev + addedCount);
                 }
             });
 
         // Listen for typing status
         const typingUnsubscribe = db.collection('rides').doc(rideId).collection('typing')
             .where('isTyping', '==', true)
-            .where('timestamp', '>', firebase.firestore.Timestamp.fromMillis(Date.now() - 5000)) // Only recent
             .onSnapshot(snapshot => {
+                const now = Date.now();
                 const typers = snapshot.docs
-                    .map(doc => doc.data())
-                    .filter(data => data.userId !== user?.id)
-                    .map(data => data.userName);
-                setTypingUsers([...new Set(typers)]);
+                    .map(doc => {
+                        const data = doc.data();
+                        const ts = data.timestamp?.toMillis ? data.timestamp.toMillis() : (data.timestamp ? new Date(data.timestamp).getTime() : now);
+                        return {
+                            userId: data.userId,
+                            userName: data.userName,
+                            timestamp: ts
+                        };
+                    })
+                    .filter(data => data.userId !== user?.id && (now - data.timestamp) < 5000);
+                setTypingUsersWithTime(typers);
             });
 
         return () => {

@@ -16,27 +16,47 @@ export const getDistance = (lat1: number, lon1: number, lat2: number, lon2: numb
     return R * c; // in meters
 }
 
-export const msToKmh = (ms: number | null) => {
-    if (!ms || ms < 0) return 0;
-    return Math.round(ms * 3.6);
+export const mpsToKmh = (mps: number | null) => {
+    if (!mps || mps < 0) return 0;
+    return Math.round(mps * 3.6);
 }
 
 export const kmToMph = (km: number) => {
     return Math.round(km * 0.621371);
 }
 
-// Simple cross-track distance to find if user is near the polyline
-export const isOffRoute = (userLoc: { latitude: number, longitude: number }, polylineCoords: { latitude: number, longitude: number }[], thresholdMeters: number = 100) => {
+// Helper to calculate perpendicular distance to a line segment
+export const distanceToSegment = (
+    p: { latitude: number; longitude: number },
+    a: { latitude: number; longitude: number },
+    b: { latitude: number; longitude: number }
+): number => {
+    const dy = b.latitude - a.latitude;
+    const dx = b.longitude - a.longitude;
+    const len2 = dy * dy + dx * dx;
+    if (len2 === 0) {
+        return getDistance(p.latitude, p.longitude, a.latitude, a.longitude);
+    }
+    
+    let t = ((p.latitude - a.latitude) * dy + (p.longitude - a.longitude) * dx) / len2;
+    t = Math.max(0, Math.min(1, t));
+    
+    const closestLat = a.latitude + t * dy;
+    const closestLng = a.longitude + t * dx;
+    return getDistance(p.latitude, p.longitude, closestLat, closestLng);
+};
+
+// Proper cross-track distance to find if user is near the polyline
+export const isOffRoute = (
+    userLoc: { latitude: number, longitude: number },
+    polylineCoords: { latitude: number, longitude: number }[],
+    thresholdMeters: number = 80
+) => {
     if (!polylineCoords || polylineCoords.length < 2) return false;
 
-    // We can't check every segment significantly fast for long routes in JS loop every second?
-    // Optimization: Check distance to "nearest point".
-    // For MVP: Check distance to every 10th point? Or strictly segments?
-    // Let's do a simplified approach: minimum distance to any point in the dense polyline.
-
     let minDistance = Infinity;
-    for (let i = 0; i < polylineCoords.length; i += 5) { // Check every 5th point for perf
-        const dist = getDistance(userLoc.latitude, userLoc.longitude, polylineCoords[i].latitude, polylineCoords[i].longitude);
+    for (let i = 0; i < polylineCoords.length - 1; i++) {
+        const dist = distanceToSegment(userLoc, polylineCoords[i], polylineCoords[i + 1]);
         if (dist < minDistance) minDistance = dist;
         if (minDistance < thresholdMeters) return false; // fast exit
     }
@@ -49,16 +69,26 @@ export const isOffRoute = (userLoc: { latitude: number, longitude: number }, pol
  */
 export const getRemainingPolyline = (
     userLoc: { latitude: number; longitude: number },
-    polylineCoords: { latitude: number; longitude: number }[]
-): { latitude: number; longitude: number }[] => {
-    if (!polylineCoords || polylineCoords.length < 2) return polylineCoords;
+    polylineCoords: { latitude: number; longitude: number }[],
+    lastClosestIndex?: number
+): { remaining: { latitude: number; longitude: number }[]; closestIndex: number } => {
+    if (!polylineCoords || polylineCoords.length < 2) {
+        return { remaining: polylineCoords || [], closestIndex: 0 };
+    }
 
     let minDistance = Infinity;
     let closestIndex = 0;
 
-    // Search for closest point. For long looping routes, searching a limited window is better, 
-    // but for MVP searching all points is fast enough for <5000 points.
-    for (let i = 0; i < polylineCoords.length; i++) {
+    let start = 0;
+    let end = polylineCoords.length;
+
+    // Search window optimization: search ±200 points around last closest index
+    if (lastClosestIndex !== undefined && lastClosestIndex >= 0 && lastClosestIndex < polylineCoords.length) {
+        start = Math.max(0, lastClosestIndex - 200);
+        end = Math.min(polylineCoords.length, lastClosestIndex + 200);
+    }
+
+    for (let i = start; i < end; i++) {
         const dist = getDistance(userLoc.latitude, userLoc.longitude, polylineCoords[i].latitude, polylineCoords[i].longitude);
         if (dist < minDistance) {
             minDistance = dist;
@@ -66,20 +96,34 @@ export const getRemainingPolyline = (
         }
     }
 
+    // Fallback: search whole polyline if closest index is near window boundaries
+    if (lastClosestIndex !== undefined && (closestIndex === start || closestIndex === end - 1)) {
+        minDistance = Infinity;
+        for (let i = 0; i < polylineCoords.length; i++) {
+            const dist = getDistance(userLoc.latitude, userLoc.longitude, polylineCoords[i].latitude, polylineCoords[i].longitude);
+            if (dist < minDistance) {
+                minDistance = dist;
+                closestIndex = i;
+            }
+        }
+    }
+
     // Only slice if the user is reasonably close to the nearest point (e.g. within 2km).
-    // If they are wildly off route, keeping the full route might be better.
-    if (minDistance > 2000) return polylineCoords;
+    if (minDistance > 2000) {
+        return { remaining: polylineCoords, closestIndex };
+    }
 
     const remaining = polylineCoords.slice(closestIndex);
 
     // Filter out points that are extremely close to userLoc to prevent 0-distance polyline rendering bugs 
-    // which cause infinite vertical/horizontal visual artifacts in react-native-maps
     const filteredRemaining = remaining.filter(pt => getDistance(userLoc.latitude, userLoc.longitude, pt.latitude, pt.longitude) > 2);
 
-    if (filteredRemaining.length === 0) return [];
+    if (filteredRemaining.length === 0) {
+        return { remaining: [], closestIndex };
+    }
 
     // Connect the route line to the user's exact current location so there are no visual gaps
-    return [userLoc, ...filteredRemaining];
+    return { remaining: [userLoc, ...filteredRemaining], closestIndex };
 };
 
 /**

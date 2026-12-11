@@ -18,8 +18,8 @@ let recentPeakTs = 0;
 // Siren Sound
 const SIREN_URI = 'https://www.soundjay.com/transportation/sounds/police-siren-1.mp3';
 
-const CRASH_G_THRESHOLD = 2.3;       // linear acceleration in g (|totalG - 1|)
-const CRASH_WINDOW_MS = 120;         // must sustain spike briefly
+const CRASH_G_THRESHOLD = 3.0;       // linear acceleration in g (|totalG - 1|)
+const CRASH_WINDOW_MS = 250;         // must sustain spike briefly
 const COOLDOWN_MS = 30000;           // 30s cooldown to prevent re-triggers
 
 const onAccelerometerData = (data: any) => {
@@ -34,10 +34,18 @@ const onAccelerometerData = (data: any) => {
 
         if (now - spikeStartTime >= CRASH_WINDOW_MS) {
             // Only auto-trigger if rider had meaningful movement recently.
-            if (recentPeakSpeedKmh >= 12 || latestSpeedKmh >= 12) {
-                if (currentOnCrash) currentOnCrash();
+            const peakSpeedAtSpike = Math.max(recentPeakSpeedKmh, latestSpeedKmh);
+            if (peakSpeedAtSpike >= 12) {
                 lastTriggerTime = now;
                 spikeStartTime = null;
+
+                // India road conditions: false positive filtering
+                // Wait 2 seconds to verify if speed drops (meaningful crash) vs speed bump/pothole (continues moving)
+                setTimeout(() => {
+                    if (latestSpeedKmh < 5 || latestSpeedKmh < peakSpeedAtSpike * 0.4) {
+                        if (currentOnCrash) currentOnCrash();
+                    }
+                }, 2000);
             }
         }
     } else {

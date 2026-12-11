@@ -43,7 +43,11 @@ service cloud.firestore {
     // NOTIFICATIONS
     match /notifications/{notificationId} {
       allow read: if isAuthenticated();
-      allow write: if isSuperAdmin();
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() && 
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+      );
     }
 
     // GLOBAL ALERTS
@@ -55,11 +59,15 @@ service cloud.firestore {
     // UPDATED USERS RULE
     match /users/{userId} {
       allow read: if isAuthenticated();
-      allow write: if isOwner(userId);
+      allow write: if isOwner(userId) || isSuperAdmin();
       
       // ALLOW FRIENDING: Allow users to add themselves to someone else's friend list
       allow update: if isAuthenticated() && 
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends']);
+         
+      match /tripHistory/{tripId} {
+        allow read, write: if isOwner(userId);
+      }
     }
 
     match /friend_requests/{requestId} {
@@ -106,12 +114,19 @@ service cloud.firestore {
         );
       }
       
-      match /history/{historyId} {
+      match /typing/{userId} {
         allow read: if isAuthenticated() && (
           request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
           request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
         );
-        allow write: if false; 
+        allow write: if isOwner(userId);
+      }
+      
+      match /history/{historyId} {
+        allow read, create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/rides/$(rideId)).data.hostId ||
+          request.auth.uid in get(/databases/$(database)/documents/rides/$(rideId)).data.participantIds
+        );
       }
 
       match /hazards/{hazardId} {

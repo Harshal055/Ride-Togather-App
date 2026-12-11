@@ -2,11 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Image, ScrollView, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
-import { ArrowLeft, User, Bike, MapPin, Grid, Shield } from 'lucide-react-native';
+import { ArrowLeft, User, Bike, MapPin, Grid, Shield, UserPlus } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { db } from '../firebase/firebaseConfig'; // Corrected path
-import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../firebase/firebaseConfig';
+import { useAuth } from '../context/AuthContext';
+import { Alert } from '../utils/Alert';
+import { 
+    sendFriendRequest, 
+    acceptFriendRequest, 
+    rejectFriendRequest, 
+    removeFriend 
+} from '../services/FriendService';
 
 type RootStackParamList = {
   PublicProfile: { userId: string };
@@ -18,9 +24,13 @@ export default function PublicProfile({ navigation, route }: any) {
   const { userId } = route.params;
   const insets = useSafeAreaInsets();
   const { theme, colors } = useTheme();
+  const { user } = useAuth();
   
   const [userProfile, setUserProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [friendStatus, setFriendStatus] = useState<'self' | 'friends' | 'request_sent' | 'request_received' | 'none' | 'loading'>('loading');
+  const [incomingRequestId, setIncomingRequestId] = useState<string | null>(null);
+  const [actionLoading, setActionLoading] = useState(false);
   
   const styles = React.useMemo(() => createStyles(colors), [colors]);
 
@@ -32,21 +42,134 @@ export default function PublicProfile({ navigation, route }: any) {
     'https://images.unsplash.com/photo-1609630875171-b1321377ee65?q=80&w=400&auto=format&fit=crop'  // Scenic view
   ];
 
-  useEffect(() => {
-    const fetchUser = async () => {
-      try {
-        const userDoc = await getDoc(doc(db, 'users', userId));
-        if (userDoc.exists()) {
-            setUserProfile(userDoc.data());
-        }
-      } catch (error) {
-        console.error("Error fetching user:", error);
-      } finally {
-        setLoading(false);
+  const fetchUserAndFriendship = async () => {
+    try {
+      // Fetch user profile
+      const userDoc = await db.collection('users').doc(userId).get();
+      if (userDoc.exists) {
+        setUserProfile(userDoc.data());
       }
-    };
-    fetchUser();
-  }, [userId]);
+      
+      // Fetch friendship status
+      if (!user || user.id === userId) {
+        setFriendStatus('self');
+        return;
+      }
+      
+      const currentUserDoc = await db.collection('users').doc(user.id).get();
+      const friendsList = currentUserDoc.data()?.friends || [];
+      if (friendsList.includes(userId)) {
+        setFriendStatus('friends');
+        return;
+      }
+      
+      const outgoingQuery = await db.collection('friend_requests')
+        .where('fromUserId', '==', user.id)
+        .where('toUserId', '==', userId)
+        .where('status', '==', 'pending')
+        .limit(1)
+        .get();
+        
+      if (!outgoingQuery.empty) {
+        setFriendStatus('request_sent');
+        return;
+      }
+      
+      const incomingQuery = await db.collection('friend_requests')
+        .where('fromUserId', '==', userId)
+        .where('toUserId', '==', user.id)
+        .where('status', '==', 'pending')
+        .limit(1)
+        .get();
+        
+      if (!incomingQuery.empty) {
+        setIncomingRequestId(incomingQuery.docs[0].id);
+        setFriendStatus('request_received');
+        return;
+      }
+      
+      setFriendStatus('none');
+    } catch (error) {
+      console.error("Error fetching profile details:", error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchUserAndFriendship();
+  }, [userId, user?.id]);
+
+  const handleSendRequest = async () => {
+    if (!user || actionLoading) return;
+    setActionLoading(true);
+    try {
+      await sendFriendRequest(user.id, userId);
+      Alert.success("Sent", "Friend request sent!");
+      setFriendStatus('request_sent');
+    } catch (e: any) {
+      Alert.error("Error", e.message || "Failed to send request.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleAcceptRequest = async () => {
+    if (!user || !incomingRequestId || actionLoading) return;
+    setActionLoading(true);
+    try {
+      await acceptFriendRequest(incomingRequestId, userId, user.id);
+      Alert.success("Connected", "You are now friends!");
+      setFriendStatus('friends');
+    } catch (e: any) {
+      Alert.error("Error", e.message || "Failed to accept request.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRejectRequest = async () => {
+    if (!incomingRequestId || actionLoading) return;
+    setActionLoading(true);
+    try {
+      await rejectFriendRequest(incomingRequestId);
+      Alert.success("Ignored", "Friend request ignored.");
+      setFriendStatus('none');
+      setIncomingRequestId(null);
+    } catch (e: any) {
+      Alert.error("Error", e.message || "Failed to ignore request.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleRemoveFriend = async () => {
+    if (!user || actionLoading) return;
+    
+    Alert.alert(
+      "Remove Friend",
+      `Are you sure you want to remove ${userProfile?.fullName || 'this rider'} from your friends list?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        { 
+          text: "Remove", 
+          style: "destructive",
+          onPress: async () => {
+            setActionLoading(true);
+            try {
+              await removeFriend(user.id, userId);
+              Alert.success("Removed", "Friend removed successfully.");
+              setFriendStatus('none');
+            } catch (e: any) {
+              Alert.error("Error", e.message || "Failed to remove friend.");
+            } finally {
+              setActionLoading(false);
+            }
+          }
+        }
+      ]
+    );
+  };
 
   if (loading) {
      return (
@@ -107,6 +230,67 @@ export default function PublicProfile({ navigation, route }: any) {
                 >
                     <Text style={styles.codeText}>@{userProfile.username || "rider"}</Text>
                 </LinearGradient>
+
+                {/* Connection Status Buttons */}
+                {friendStatus === 'self' && (
+                    <View style={styles.selfBadge}>
+                        <Text style={styles.selfBadgeText}>This is You</Text>
+                    </View>
+                )}
+
+                {friendStatus === 'none' && (
+                    <Pressable 
+                        style={({ pressed }) => [styles.connectBtn, pressed && styles.btnPressed]}
+                        onPress={handleSendRequest}
+                        disabled={actionLoading}
+                    >
+                        {actionLoading ? <ActivityIndicator size="small" color="#000" /> : (
+                            <>
+                                <UserPlus size={16} color="#000" style={{ marginRight: 6 }} />
+                                <Text style={styles.connectBtnText}>Add Friend</Text>
+                            </>
+                        )}
+                    </Pressable>
+                )}
+
+                {friendStatus === 'request_sent' && (
+                    <View style={styles.pendingBadge}>
+                        <Text style={styles.pendingBadgeText}>Request Pending</Text>
+                    </View>
+                )}
+
+                {friendStatus === 'request_received' && (
+                    <View style={styles.actionButtonRow}>
+                        <Pressable 
+                            style={({ pressed }) => [styles.acceptBtn, pressed && styles.btnPressed]}
+                            onPress={handleAcceptRequest}
+                            disabled={actionLoading}
+                        >
+                            {actionLoading ? <ActivityIndicator size="small" color="#000" /> : (
+                                <Text style={styles.acceptBtnText}>Accept</Text>
+                            )}
+                        </Pressable>
+                        <Pressable 
+                            style={({ pressed }) => [styles.rejectBtn, pressed && styles.btnPressed]}
+                            onPress={handleRejectRequest}
+                            disabled={actionLoading}
+                        >
+                            <Text style={styles.rejectBtnText}>Ignore</Text>
+                        </Pressable>
+                    </View>
+                )}
+
+                {friendStatus === 'friends' && (
+                    <Pressable 
+                        style={({ pressed }) => [styles.removeFriendBtn, pressed && styles.btnPressed]}
+                        onPress={handleRemoveFriend}
+                        disabled={actionLoading}
+                    >
+                        {actionLoading ? <ActivityIndicator size="small" color="#EF4444" /> : (
+                            <Text style={styles.removeFriendBtnText}>Unfriend</Text>
+                        )}
+                    </Pressable>
+                )}
             </View>
 
             <View style={styles.sectionContainer}>
@@ -122,11 +306,33 @@ export default function PublicProfile({ navigation, route }: any) {
                     </View>
                      <View style={styles.detailRow}>
                         <Text style={styles.detailLabel}>PLATE</Text>
-                        <Text style={styles.detailValue}>{userProfile.bikeDetails?.plate || "HIDDEN"}</Text>
+                        <Text style={styles.detailValue}>
+                            {friendStatus === 'friends' || friendStatus === 'self' 
+                                ? (userProfile.bikeDetails?.plate || "Not specified") 
+                                : "Hidden (Friends Only)"}
+                        </Text>
                     </View>
                 </View>
 
-                 {/* Stats / Trips (Placeholder for now) */}
+                {/* Emergency Contact Card (Friends Only) */}
+                {(friendStatus === 'friends' || friendStatus === 'self') && userProfile.emergencyContact?.name ? (
+                    <View style={[styles.glassCard, { borderColor: 'rgba(239, 68, 68, 0.25)', backgroundColor: 'rgba(239, 68, 68, 0.03)' }]}>
+                        <View style={styles.cardTitleRow}>
+                            <Shield size={18} color="#EF4444" />
+                            <Text style={[styles.cardTitle, { color: '#EF4444' }]}>EMERGENCY CONTACT</Text>
+                        </View>
+                        <View style={styles.detailRow}>
+                            <Text style={styles.detailLabel}>CONTACT PERSON</Text>
+                            <Text style={styles.detailValue}>{userProfile.emergencyContact.name}</Text>
+                        </View>
+                        <View style={styles.detailRow}>
+                            <Text style={styles.detailLabel}>PHONE NUMBER</Text>
+                            <Text style={styles.detailValue}>{userProfile.emergencyContact.phone}</Text>
+                        </View>
+                    </View>
+                ) : null}
+
+                 {/* Stats / Trips */}
                  <View style={styles.glassCard}>
                     <View style={styles.cardTitleRow}>
                          <Grid size={18} color={colors.primary} />
@@ -134,18 +340,18 @@ export default function PublicProfile({ navigation, route }: any) {
                     </View>
                      <View style={styles.statsRow}>
                         <View style={styles.statItem}>
-                            <Text style={styles.statValue}>124</Text>
+                            <Text style={styles.statValue}>{userProfile.stats?.totalRides || 0}</Text>
                             <Text style={styles.statLabel}>RIDES</Text>
                         </View>
                          <View style={styles.statDivider} />
                         <View style={styles.statItem}>
-                            <Text style={styles.statValue}>4.8k</Text>
+                            <Text style={styles.statValue}>{Math.round(userProfile.stats?.totalDistance || 0)}</Text>
                             <Text style={styles.statLabel}>KM</Text>
                         </View>
                          <View style={styles.statDivider} />
-                         <View style={styles.statItem}>
-                            <Text style={styles.statValue}>Gold</Text>
-                            <Text style={styles.statLabel}>LEVEL</Text>
+                          <View style={styles.statItem}>
+                            <Text style={styles.statValue}>{Math.round(userProfile.stats?.topSpeed || 0)}</Text>
+                            <Text style={styles.statLabel}>MAX KM/H</Text>
                         </View>
                      </View>
                  </View>
@@ -244,6 +450,103 @@ const createStyles = (colors: any) => StyleSheet.create({
         fontWeight: '800',
         fontSize: 14,
         letterSpacing: 0.5
+    },
+    selfBadge: {
+        backgroundColor: 'rgba(255,255,255,0.08)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.15)',
+        paddingVertical: 8,
+        paddingHorizontal: 16,
+        borderRadius: 16,
+        marginTop: 15,
+    },
+    selfBadgeText: {
+        color: colors.textSecondary,
+        fontWeight: '700',
+        fontSize: 13,
+    },
+    connectBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: colors.primary,
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 20,
+        marginTop: 15,
+        elevation: 2,
+    },
+    connectBtnText: {
+        color: '#000',
+        fontWeight: '900',
+        fontSize: 14,
+    },
+    pendingBadge: {
+        backgroundColor: 'rgba(251, 191, 36, 0.12)',
+        borderWidth: 1,
+        borderColor: 'rgba(251, 191, 36, 0.25)',
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 20,
+        marginTop: 15,
+    },
+    pendingBadgeText: {
+        color: '#F59E0B',
+        fontWeight: '700',
+        fontSize: 14,
+    },
+    actionButtonRow: {
+        flexDirection: 'row',
+        gap: 12,
+        marginTop: 15,
+    },
+    acceptBtn: {
+        backgroundColor: colors.primary,
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 20,
+        justifyContent: 'center',
+        alignItems: 'center',
+        elevation: 2,
+    },
+    acceptBtnText: {
+        color: '#000',
+        fontWeight: '900',
+        fontSize: 14,
+    },
+    rejectBtn: {
+        borderWidth: 1,
+        borderColor: colors.border,
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 20,
+        justifyContent: 'center',
+        alignItems: 'center',
+        backgroundColor: 'rgba(255,255,255,0.03)',
+    },
+    rejectBtnText: {
+        color: colors.textSecondary,
+        fontWeight: '700',
+        fontSize: 14,
+    },
+    removeFriendBtn: {
+        borderWidth: 1,
+        borderColor: 'rgba(239, 68, 68, 0.35)',
+        backgroundColor: 'rgba(239, 68, 68, 0.05)',
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 20,
+        marginTop: 15,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    removeFriendBtnText: {
+        color: '#F87171',
+        fontWeight: '800',
+        fontSize: 14,
+    },
+    btnPressed: {
+        transform: [{ scale: 0.98 }],
+        opacity: 0.9,
     },
     sectionContainer: {
         paddingHorizontal: 24,

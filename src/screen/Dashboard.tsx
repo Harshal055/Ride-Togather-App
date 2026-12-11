@@ -116,7 +116,8 @@ export default function Dashboard({ navigation }: Props) {
             try {
                 // Only load the first 5 in dashboard
                 const { rides: allRides } = await getRideHistory(user.id);
-                const recentRides = allRides
+                const activeRides = allRides.filter(ride => ride.status !== 'ended' && ride.status !== 'COMPLETED');
+                const recentRides = activeRides
                     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
                     .slice(0, 5); // Changed to 5 as per comment
                 setGroups(recentRides);

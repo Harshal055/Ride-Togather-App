@@ -23,6 +23,9 @@ import RideSummary from "../screen/RideSummary";
 import Settings from "../screen/Settings";
 import Profile from "../screen/Profile";
 import PublicProfile from "../screen/PublicProfile";
+import TripStatsScreen from "../screen/TripStatsScreen";
+import TripSummaryCard from "../screen/TripSummaryCard";
+import Onboarding from "../screen/Onboarding";
 
 
 // Tab Navigator
@@ -91,34 +94,44 @@ export default function AppNavigator() {
       <NavigationContainer ref={navigationRef} theme={DarkTheme}>
         <Stack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#000' } }}>
           {user ? (
-            // App Stack
-            <>
-              <Stack.Screen name="MainTabs" component={MainTabs} />
-              <Stack.Screen name="MapScreen">
-                {(props: any) => (
-                  <MapErrorBoundary onReset={() => props.navigation.goBack()}>
-                    <Home {...props} />
-                  </MapErrorBoundary>
-                )}
-              </Stack.Screen> 
-              
-              <Stack.Screen name="CreateRide" component={CreateRide} />
-              <Stack.Screen name="JoinRide" component={JoinRide} />
-              <Stack.Screen name="ScanRide" component={ScanRide} />
-              
-              <Stack.Screen name="RideChat" component={RideChat} />
-              <Stack.Screen name="SOS" component={SOS} />
-  
-              <Stack.Screen name="RideHistory" component={RideHistory} />
-              <Stack.Screen name="RideSummary" component={RideSummary} />
-  
-              <Stack.Screen name="Profile" component={Profile} /> 
-              <Stack.Screen name="PublicProfile" component={PublicProfile} /> 
-  
-              <Stack.Screen name="LocationPicker" component={LocationPicker} />
-              <Stack.Screen name="Friends" component={FriendsScreen} />
-              <Stack.Screen name="Notifications" component={Notifications} />
-            </>
+            user.isOnboarded ? (
+              // App Stack
+              <>
+                <Stack.Screen name="MainTabs" component={MainTabs} />
+                <Stack.Screen name="MapScreen">
+                  {(props: any) => (
+                    <MapErrorBoundary onReset={() => props.navigation.goBack()}>
+                      <Home {...props} />
+                    </MapErrorBoundary>
+                  )}
+                </Stack.Screen> 
+                
+                <Stack.Screen name="CreateRide" component={CreateRide} />
+                <Stack.Screen name="JoinRide" component={JoinRide} />
+                <Stack.Screen name="ScanRide" component={ScanRide} />
+                
+                <Stack.Screen name="RideChat" component={RideChat} />
+                <Stack.Screen name="SOS" component={SOS} />
+    
+                <Stack.Screen name="RideHistory" component={RideHistory} />
+                <Stack.Screen name="RideSummary" component={RideSummary} />
+    
+                <Stack.Screen name="Settings" component={Settings} />
+                <Stack.Screen name="Profile" component={Profile} /> 
+                <Stack.Screen name="PublicProfile" component={PublicProfile} /> 
+                <Stack.Screen name="TripStatsScreen" component={TripStatsScreen} /> 
+                <Stack.Screen name="TripSummaryCard" component={TripSummaryCard} options={{ presentation: 'modal' }} />
+    
+                <Stack.Screen name="LocationPicker" component={LocationPicker} />
+                <Stack.Screen name="Friends" component={FriendsScreen} />
+                <Stack.Screen name="Notifications" component={Notifications} />
+              </>
+            ) : (
+              // Onboarding Flow Stack
+              <>
+                <Stack.Screen name="Onboarding" component={Onboarding} />
+              </>
+            )
           ) : (
             // Auth Stack
             <>

@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Only authenticated users can read/write ride photos
+    match /ride_photos/{fileName=**} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+    }
+    
+    // Only authenticated users can read/write voice drops
+    match /voiceDrops/{fileName=**} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+    }
+  }
+}

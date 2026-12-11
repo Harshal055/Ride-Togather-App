@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 // @ts-ignore
-import { Marker } from 'react-native-maps';
+import { Marker, AnimatedRegion } from 'react-native-maps';
 import RiderMarker from './RiderMarker';
 
 interface AnimatedRiderMarkerProps {
@@ -12,19 +12,33 @@ interface AnimatedRiderMarkerProps {
 }
 
 const AnimatedRiderMarker = ({ rider, colors, rideStatus, memberRoute }: AnimatedRiderMarkerProps) => {
-    // If not in progress, don't use AnimatedRegion to save performance (WAITING state)
-    // Actually, AnimatedRegion is fine, but standard Marker is better if they aren't moving fast.
+    const coordinate = useRef(
+        new AnimatedRegion({
+            latitude: rider.latitude,
+            longitude: rider.longitude,
+            latitudeDelta: 0,
+            longitudeDelta: 0,
+        })
+    ).current;
 
-    // Fallback: If map libraries or configurations are missing, or we just want standard behaviour
+    useEffect(() => {
+        coordinate.timing({
+            latitude: rider.latitude,
+            longitude: rider.longitude,
+            duration: 1000,
+            useNativeDriver: false,
+        } as any).start();
+    }, [rider.latitude, rider.longitude]);
+
     return (
-        <Marker
-            coordinate={{ latitude: rider.latitude, longitude: rider.longitude }}
+        <Marker.Animated
+            coordinate={coordinate as any}
             rotation={rider.heading}
             anchor={{ x: 0.5, y: 0.5 }}
             tracksViewChanges={false} // Optimization: Prevent constant re-rasterization
         >
             <RiderMarker rider={rider} colors={colors} />
-        </Marker>
+        </Marker.Animated>
     );
 };
 

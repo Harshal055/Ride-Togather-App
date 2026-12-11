@@ -57,6 +57,7 @@ export const fetchRoute = async (
                 // steps mapping (optional, simplified for now)
                 const steps = rt.legs[0].steps.map((s: any) => ({
                     html_instructions: s.maneuver.type + (s.maneuver.modifier ? ` ${s.maneuver.modifier}` : ''),
+                    name: s.name || '',
                     distance: { text: s.distance + ' m', value: s.distance },
                     duration: { text: s.duration + ' s', value: s.duration },
                     end_location: { lat: s.maneuver.location[1], lng: s.maneuver.location[0] }

@@ -2,7 +2,7 @@ import { View, Text } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Map, Users, Settings as SettingsIcon, Home as HomeIcon, Trophy } from 'lucide-react-native';
+import { Map, Users, Settings as SettingsIcon, Home as HomeIcon, Trophy, Activity } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../context/ThemeContext';
 
@@ -12,6 +12,7 @@ import Settings from '../screen/Settings';
 import Groups from '../screen/Groups';
 import MapScreen from '../screen/Home';
 import Leaderboard from '../screen/Leaderboard';
+import TripRankScreen from '../screen/TripRankScreen';
 import MapErrorBoundary from '../components/MapErrorBoundary';
 
 const Tab = createBottomTabNavigator();
@@ -94,6 +95,18 @@ export default function MainTabs() {
                     tabBarIcon: ({ color, size, focused }) => (
                          <View style={{ alignItems: 'center', justifyContent: 'center', top: 5 }}>
                             <Users size={24} color={color} strokeWidth={focused ? 3 : 2} />
+                            {focused && <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: color, marginTop: 4 }} />}
+                        </View>
+                    )
+                }}
+            />
+            <Tab.Screen 
+                name="TripRank" 
+                component={TripRankScreen}
+                options={{
+                    tabBarIcon: ({ color, size, focused }) => (
+                         <View style={{ alignItems: 'center', justifyContent: 'center', top: 5 }}>
+                            <Activity size={24} color={color} strokeWidth={focused ? 3 : 2} />
                             {focused && <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: color, marginTop: 4 }} />}
                         </View>
                     )

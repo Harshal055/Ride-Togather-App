@@ -240,6 +240,11 @@ export const joinRide = async (rideCode: string, userId: string, userName: strin
     }
     // Allow 'active', 'WAITING', 'IN_PROGRESS'
 
+    // Check if user is already a participant — prevent duplicate joins
+    if ((rideData.participantIds || []).includes(userId)) {
+        return { rideCode, rideId: rideDoc.id }; // Already in, silently return success
+    }
+
     // Add user to participants
     await db.collection('rides').doc(rideDoc.id).update({
         participants: firebase.firestore.FieldValue.arrayUnion({
@@ -303,7 +308,7 @@ const locationUpdateThrottle: Map<string, {
     lastLng?: number;
 }> = new Map();
 
-const LOCATION_UPDATE_MIN_INTERVAL = 5000; // Optimized: 5 seconds (better balance)
+const LOCATION_UPDATE_MIN_INTERVAL = 2000; // 2 seconds — smooth real-time tracking for other riders
 
 const LOCATION_DISTANCE_THRESHOLD = 5; // Meters
 
@@ -788,6 +793,17 @@ export const updateRideStatus = async (rideId: string, status: 'WAITING' | 'IN_P
     await db.collection('rides').doc(rideId).update({
         status: status
     });
+};
+
+export const saveTripRankStats = async (userId: string, stats: any) => {
+    try {
+        await db.collection('users').doc(userId).collection('tripHistory').add({
+            ...stats,
+            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+        });
+    } catch (error) {
+        console.error('Failed to save trip rank stats', error);
+    }
 };
 
 export const updateRidePerformanceSummary = async (

@@ -50,6 +50,7 @@ interface User {
         cancelledAt?: string;
         deletedAt?: string;
     };
+    isOnboarded?: boolean;
 }
 
 interface AuthContextType {
@@ -108,7 +109,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     bikeDetails: prev?.bikeDetails || {},
                     emergencyContact: prev?.emergencyContact || {},
                     // Default role is user until fetched
-                    role: prev?.role || 'user'
+                    role: prev?.role || 'user',
+                    isOnboarded: prev?.isOnboarded ?? false
                 }));
                 // Unblock the loading screen immediately
                 setLoading(false);
@@ -157,6 +159,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                             emergencyContact: userData?.emergencyContact || {},
                             stats: userData?.stats || { totalRides: 0, totalDistance: 0, topSpeed: 0 },
                             accountDeletion: userData?.accountDeletion || undefined,
+                            isOnboarded: userData?.isOnboarded ?? false,
                         }));
                     }
                 } catch (e: any) {
@@ -271,6 +274,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                             bikeDetails: {},
                             emergencyContact: {},
                             stats: { totalRides: 0, totalDistance: 0, topSpeed: 0 },
+                            isOnboarded: false,
                         });
                     });
 
@@ -292,6 +296,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                         bikeDetails: {},
                         emergencyContact: {},
                         stats: { totalRides: 0, totalDistance: 0, topSpeed: 0 },
+                        isOnboarded: false,
                     });
                     setLoading(false);
 
@@ -495,7 +500,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     bikeDetails: {},
                     emergencyContact: {},
                     stats: { totalRides: 0, totalDistance: 0, topSpeed: 0 },
-                    role: 'user'
+                    role: 'user',
+                    isOnboarded: false,
                 });
 
                 // Also reserve username
