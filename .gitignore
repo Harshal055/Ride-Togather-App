@@ -56,3 +56,6 @@ replay_pid*.log
 # generated native folders
 /ios
 /android
+
+# APK build artifacts
+/apk folder/*.apk
